@@ -1,0 +1,25 @@
+services:
+  database:
+    # The version is fixed so every developer runs the same PostgreSQL.
+    image: postgres:17
+    environment:
+      POSTGRES_USER: secretary
+      POSTGRES_DB: secretary
+      # Read from .env. The text after :? is the error shown if it is missing.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      # Port 5433 on your computer leads to port 5432 inside the container.
+      # 127.0.0.1 means only this computer can connect.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      # Keeps the data when the container is stopped or replaced.
+      - database_data:/var/lib/postgresql/data
+    healthcheck:
+      # Asks PostgreSQL every 5 seconds whether it is ready for connections.
+      test: ["CMD-SHELL", "pg_isready -U secretary -d secretary"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  database_data:
