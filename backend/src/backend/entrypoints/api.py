@@ -1,30 +1,74 @@
+"""Starts the API process and connects its parts."""
+
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response, status
+from fastapi.responses import JSONResponse
+from starlette.middleware.sessions import SessionMiddleware
 
-from backend.platform.database import create_database_engine, is_database_reachable
+from backend.platform.database import (
+    create_database_engine,
+    create_session_factory,
+    is_database_reachable,
+)
+from backend.platform.errors import ConflictError, NotAllowedError
+from backend.platform.identity.google import create_google_client
+from backend.platform.identity.google import router as google_router
+from backend.platform.identity.router import router as login_router
+from backend.platform.identity.staff_router import router as staff_router
 from backend.platform.settings import Settings
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-
     settings = Settings()
-
     app.state.engine = create_database_engine(settings.database_url.get_secret_value())
+    app.state.session_factory = create_session_factory(app.state.engine)
+    app.state.settings = settings
+    app.state.google = create_google_client(settings)
 
     yield
 
     await app.state.engine.dispose()
 
-app = FastAPI(title="service Secretary API", lifespan=lifespan)
+
+app = FastAPI(title="Service Secretary API", lifespan=lifespan)
+
+# Adds the addresses from router.py to the application.
+app.include_router(login_router)
+app.include_router(google_router)
+app.include_router(staff_router)
+
+# Remembers, for 10 minutes, which Google login someone started.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=secrets.token_urlsafe(32),
+    session_cookie="google_login",
+    max_age=600,
+    path="/auth/google",
+    https_only=True,
+)
+
+
+# When any part of the app raises one of these errors, FastAPI calls the matching
+# function to build the answer. So the endpoints do not each have to catch them.
+@app.exception_handler(NotAllowedError)
+async def answer_not_allowed(request: Request, error: NotAllowedError) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status.HTTP_403_FORBIDDEN)
+
+
+@app.exception_handler(ConflictError)
+async def answer_conflict(request: Request, error: ConflictError) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status.HTTP_409_CONFLICT)
+
 
 @app.get("/health")
 async def check_health(request: Request, response: Response) -> dict[str, str]:
-
+    """Report whether the app can do its job right now."""
     if await is_database_reachable(request.app.state.engine):
         return {"status": "ok"}
 
     response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return {"status":"unavailable"}
+    return {"status": "unavailable"}

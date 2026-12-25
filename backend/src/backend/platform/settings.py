@@ -14,3 +14,9 @@ class Settings(BaseSettings):
 
 
     database_url: SecretStr
+
+    public_url: str = "http://localhost:8000"
+
+    # Google login is optional. Without these two values it stays switched off.
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
