@@ -2,9 +2,10 @@
 
 | | |
 |---|---|
-| Version | 0.3 (draft for the development team) |
-| Date | 22 December 2026 |
+| Version | 0.5 (draft for the development team) |
+| Date | 24 December 2026 |
 | Source | AI Service Operations Secretary, Product Specification v1.0 ("the spec") |
+| Deployment | One cloud server per client. Each installation serves one business |
 | Backend | Python, FastAPI, modular monolith |
 | Frontend | Next.js |
 | Database | PostgreSQL |
@@ -17,6 +18,8 @@
 | CRM | None yet. Added per client through adapters |
 
 The spec says **what** the product does. This document says **how the code is organised** and which boundaries must hold. Component IDs (C01 to C15) refer to the spec.
+
+**Where this document replaces the spec:** the spec describes one platform shared by many businesses (tenants). We do not build that. Each client has its own cloud server and database, so the spec's requirements for tenant records, tenant IDs and tenant isolation do not apply. See [Deployment model](#deployment-model).
 
 ## Contents
 
@@ -32,7 +35,7 @@ The spec says **what** the product does. This document says **how the code is or
 10. [Integrations](#10-integrations)
 11. [Record ownership](#11-record-ownership)
 12. [Where does my code go?](#12-where-does-my-code-go)
-13. [MVP scope](#13-mvp-scope)
+13. [Build scope and order](#13-build-scope-and-order)
 14. [Decisions](#14-decisions)
 15. [Test walkthrough: first ring to confirmed booking](#15-test-walkthrough-first-ring-to-confirmed-booking)
 
@@ -58,7 +61,7 @@ A section without a label is **Agreed**.
 - Before creating a table, check who owns the record in [section 11](#11-record-ownership).
 - Every diagram is followed by a table with the same connections. The table is authoritative.
 - Code samples show the shape of a contract, not finished code.
-- Do not build anything marked phase 2 or phase 3 unless the task asks for it.
+- Follow the build order in [section 13](#13-build-scope-and-order). Do not build a real CRM integration unless the task asks for it.
 
 ---
 
@@ -78,7 +81,7 @@ An **area** is a top-level folder in the backend package. A **module** is a unit
 
 | Area | Spec | Responsibility |
 |---|---|---|
-| `platform` | C14 | Tenancy, identity, roles, security, database access, event delivery, observability |
+| `platform` | C14 | Identity, roles, security, database access, event delivery, observability |
 | `business_setup` | C01 | Versioned business policy: services, hours, zones, prices, rules, knowledge |
 | `channels` | C02 | Calls, SMS, email, web forms, conversation state, transfers, delivery |
 | `assistant` | C11 (AI half) | Agents, subagents, playbooks, agent harness |
@@ -117,7 +120,7 @@ flowchart TD
 
 ### Processes
 
-One codebase, three processes:
+One codebase, three processes on each client's server:
 
 | Process | Runs | Why separate |
 |---|---|---|
@@ -127,25 +130,53 @@ One codebase, three processes:
 
 `api` and `voice` never run workflows. They ask `control` to queue one, and `worker` runs it (rules T4 and T5).
 
+### Deployment model
+
+Each client has its own installation on its own cloud server. An installation is one copy of the three processes and one PostgreSQL database, and it serves **one business**. Clients never share a server, a database or credentials.
+
+| Consequence | Status |
+|---|---|
+| There is no `tenants` table, no `tenant_id` and no row-level security. The separate servers and databases keep clients apart | Agreed |
+| Every client runs the same code. Clients differ only in settings and data (rule D9) | Proposed |
+| Secrets and addresses come from environment settings on each server. Services, hours, prices and policies are stored in that client's database | Proposed |
+| Installing, updating, backing up and restoring a server is a repeatable command, not manual work | Proposed |
+| Health and alerts from all servers reach the operator in one place, without customer data | Proposed |
+| Each server has its own web address, Twilio number and calendar connection | Proposed |
+
+The cost of this model is that every update, backup and check is repeated for each client.
+
 ### Operating model
 
 One person sets up each client, runs the system and monitors it. Businesses do not sign up or configure themselves.
 
 | Consequence | Status |
 |---|---|
-| The MVP needs an internal setup screen, not public sign-up or self-service onboarding | Agreed |
+| The system needs an internal setup screen, not public sign-up or self-service onboarding | Agreed |
 | Prefer managed hosting and managed PostgreSQL over anything we must operate ourselves | Proposed |
 | Failures that need action send an alert to the operator's phone | Proposed |
 | If our server cannot answer a call, Twilio forwards it to the business or to voicemail | Proposed |
+
+### Staff login
+
+Staff log in with an email and password, or with a common provider such as Google. Each person chooses.
+
+| Rule | Status |
+|---|---|
+| Both login methods are available, and both lead to the same user account | Agreed |
+| Only invited people can log in. A Google login works only if its verified email matches an invited user | Proposed |
+| Roles come from our database, never from Google | Proposed |
+| Passwords are stored only as a secure hash, never as readable text | Proposed |
+
+Logging in with Google is separate from connecting Google Calendar. Logging in gives no access to a calendar.
 
 ---
 
 ## 3. Repository structure
 
 ```text
-service-secretary/
+service-secretary-app/
 ├── backend/
-│   ├── src/secretary/
+│   ├── src/backend/                # the Python package is named backend
 │   │   ├── entrypoints/            # api.py, worker.py, voice.py; all wiring happens here
 │   │   ├── platform/               # C14
 │   │   ├── business_setup/         # C01
@@ -155,8 +186,8 @@ service-secretary/
 │   │   │   └── web_forms/
 │   │   ├── assistant/              # C11, AI half
 │   │   │   ├── harness/            # section 7
-│   │   │   ├── agents/             # receptionist, owner_copilot (phase 2)
-│   │   │   ├── subagents/          # call_summary; others in phase 2
+│   │   │   ├── agents/             # receptionist, owner_copilot
+│   │   │   ├── subagents/          # call_summary, document_reader, field_notes, estimate_drafter
 │   │   │   ├── tools/              # typed wrappers; writes go through control
 │   │   │   ├── playbooks/          # questions per service type
 │   │   │   └── evals/              # test conversations per agent
@@ -171,9 +202,9 @@ service-secretary/
 │   │   │   ├── scheduling/         # C04
 │   │   │   ├── jobs/               # C05
 │   │   │   ├── estimates/          # C06
-│   │   │   ├── billing/            # C07, phase 2
-│   │   │   ├── care/               # C08, phase 2
-│   │   │   └── back_office/        # C09, phase 2 and 3
+│   │   │   ├── billing/            # C07
+│   │   │   ├── care/               # C08
+│   │   │   └── back_office/        # C09
 │   │   ├── insights/               # C10
 │   │   ├── integrations/           # C13, section 10
 │   │   │   ├── framework/          # connections, credentials, webhooks, reconciliation
@@ -184,7 +215,7 @@ service-secretary/
 │   │   │   └── <crm_name>/         # added when a client needs it
 │   │   └── verticals/              # C15
 │   │       ├── home_service/
-│   │       └── automotive/         # reserved, not launched in the MVP
+│   │       └── automotive/         # built last; launched after a real shop validates it
 │   ├── migrations/
 │   └── tests/                      # cross-module and end-to-end tests
 ├── frontend/                       # Next.js, organised by screen, not by component
@@ -211,16 +242,16 @@ Customers use existing channels and secure links. They do not install an app.
 
 Each module owns a record with its own lifecycle. The spec depends on those lifecycles staying separate: a diagnostic visit can be completed while the job stays open and nothing is invoiced. Shared code or tables would let "appointment completed" close the job.
 
-| Module | Spec | Owns the lifecycle of | Release |
+| Module | Spec | Owns the lifecycle of | Build step |
 |---|---|---|---|
-| `customers` | C03 | People, accounts, properties, vehicles, consent | MVP |
-| `requests` | C03 | Inquiries, qualification, lead source | MVP |
-| `scheduling` | C04 | Availability, appointments, dispatch | MVP, dispatch in phase 2 |
-| `jobs` | C05 | Work orders, visits, field records, completion | MVP (drafts), rest in phase 2 |
-| `estimates` | C06 | Estimates, revisions, customer authorisation, follow-up | MVP (existing quotes and follow-up state only) |
-| `billing` | C07 | Deposits, invoices, payment status, reminders | Phase 2 |
-| `care` | C08 | Complaints, warranty, reviews, maintenance, memberships | Phase 2, memberships in phase 3 |
-| `back_office` | C09 | Vendors, materials, inventory, fleet, permits, document expiry | Phase 2 and 3 |
+| `customers` | C03 | People, accounts, properties, vehicles, consent | 4 |
+| `requests` | C03 | Inquiries, qualification, lead source | 4 |
+| `scheduling` | C04 | Availability, appointments, dispatch | 4 |
+| `jobs` | C05 | Work orders, visits, field records, completion | 5 |
+| `estimates` | C06 | Estimates, revisions, customer authorisation, follow-up | 5 |
+| `billing` | C07 | Deposits, invoices, payment status, reminders | 7 |
+| `care` | C08 | Complaints, warranty, reviews, maintenance, memberships | 7 |
+| `back_office` | C09 | Vendors, materials, inventory, fleet, permits, document expiry | 7 |
 
 C03 is split because a customer lasts for years, while a request opens and closes.
 
@@ -263,7 +294,8 @@ An automated import check in CI MUST enforce these rules.
 | D5 | Provider-specific code MUST stay in `integrations`. A module asks for "a calendar" through a port and does not know which provider answers. |
 | D6 | Operations MUST NOT contain vertical checks such as `if vertical == "automotive"`. Verticals register their own fields, validation and constraints. |
 | D7 | `operations/` MUST NOT contain shared models or services at folder level. |
-| D8 | Every record, query, event and log entry MUST carry `tenant_id`. |
+| D8 | Retired on 24 December 2026. It required a `tenant_id` everywhere, which one server per client makes unnecessary. |
+| D9 | (Proposed) The code MUST NOT contain checks for a specific client, such as `if client == "..."`. Clients differ only in settings and data. |
 
 ### Technology rules (Proposed)
 
@@ -275,7 +307,7 @@ These keep each library in one place, so it can be replaced without rewriting th
 | T2 | Pydantic AI may be imported only in `assistant/harness/` (`runners/text.py`, `subagents.py`, `models.py`). |
 | T3 | Pipecat may be imported only in `channels/voice/` and `assistant/harness/runners/voice.py`. |
 | T4 | DBOS may be imported only in `control/workflows/` and `entrypoints/worker.py`. Other code starts a workflow through the `control` contract, which queues it. |
-| T5 | Workflows MUST run only in `worker`, and only **one** worker process may run. DBOS needs its Conductor add-on for correct recovery once several processes run workflows. Revisit this rule before adding a second worker. |
+| T5 | Workflows MUST run only in `worker`, and only **one** worker process may run on each client's server. DBOS needs its Conductor add-on for correct recovery once several processes run workflows. Revisit this rule before adding a second worker. |
 | T6 | Workflow code that has unfinished runs MUST be changed using DBOS patching or versioning. A run may wait for days, so assume some are always in progress. |
 | T7 | A workflow may wait for an approval using DBOS, but the `ApprovalRequest` record in `control` is the authority on who approved what and when it expires. |
 | T8 | Use `gpt-realtime-2.1` for voice. MUST NOT use the original `gpt-realtime`, which is reported to shut down on 20 January 2027 and still appears in many tutorials. Keep model names in configuration. |
@@ -340,22 +372,22 @@ Create a subagent only if **both** are true:
 
 Otherwise write a tool: a typed function with no AI.
 
-| Piece | Type | Called by | Release |
+| Piece | Type | Called by | Build step |
 |---|---|---|---|
-| `receptionist` | Main agent, voice and text | `channels` | MVP |
-| `call_summary` | Subagent | Workflow, after the call | MVP |
-| `owner_copilot` | Main agent with its own permissions | Owner UI | Phase 2 |
-| `document_reader` | Subagent | Main agent or workflow | Phase 2 |
-| `field_notes` | Subagent | Workflow, on a voice note upload | Phase 2 |
-| `estimate_drafter` | Subagent; code calculates totals | Main agent or workflow | Phase 2 |
-| Find customer, check availability, book, send message | Tools | Main agents | MVP |
+| `receptionist` | Main agent, voice and text | `channels` | 6 |
+| `call_summary` | Subagent | Workflow, after the call | 6 |
+| `owner_copilot` | Main agent with its own permissions | Owner UI | 6 |
+| `document_reader` | Subagent | Main agent or workflow | 6 |
+| `field_notes` | Subagent | Workflow, on a voice note upload | 6 |
+| `estimate_drafter` | Subagent; code calculates totals | Main agent or workflow | 6 |
+| Find customer, check availability, book, send message | Tools | Main agents | 6 |
 
 ### Who may call and who may act
 
 ```mermaid
 flowchart TD
     receptionist[receptionist] <--> subagents[subagents: stateless, cannot act]
-    copilot[owner_copilot, phase 2] <--> subagents
+    copilot[owner_copilot] <--> subagents
     workflows[control: workflows, no AI] <--> subagents
     receptionist --> gateway[control: action gateway]
     copilot --> gateway
@@ -375,7 +407,7 @@ flowchart TD
 | ID | Rule |
 |---|---|
 | A1 | Subagents MUST NOT act. They return extracted data or a proposal. |
-| A2 | The model MUST NOT supply identity. Tenant, user and role come from the session, so "I'm the owner" on a call unlocks nothing. |
+| A2 | The model MUST NOT supply identity. User and role come from the session, so "I'm the owner" on a call unlocks nothing. |
 | A3 | State MUST live in the database. Intake details are saved as they are confirmed, so a dropped call loses nothing. |
 | A4 | Every agent and subagent MUST have typed input and output, allowed tools, a time limit, a version and a test set. |
 | A5 | Output MUST list what is unknown. Missing values are never guessed. |
@@ -402,7 +434,7 @@ assistant/harness/
 ├── output.py           # checks results against the agent's output type
 ├── subagents.py        # runs subagents for agents and workflows
 ├── models.py           # model providers and fallback
-├── tracing.py          # versions, tool calls, tokens, cost, tenant
+├── tracing.py          # versions, tool calls, tokens, cost
 └── runners/
     ├── text.py         # Pydantic AI: SMS, email, web forms, subagents
     └── voice.py        # Pipecat: live calls
@@ -416,7 +448,7 @@ assistant/harness/
 | Output check | Rejects malformed results, retries once, then escalates |
 | Subagent runner | Starts subagents from an agent or a workflow |
 | Fallback | Switches model or hands over to a human if a provider fails |
-| Tracing and cost | Records versions, tool calls, tokens and tenant |
+| Tracing and cost | Records versions, tool calls, tokens and cost |
 | Test runner (`assistant/evals`) | Replays test conversations before a prompt or model change ships |
 
 ### One definition, two runners
@@ -479,9 +511,9 @@ The gateway checks every action before it runs: **may this actor do exactly this
 
 | # | Check | What it verifies | Example of a stop |
 |---|---|---|---|
-| 1 | Identity | Tenant and actor, from the session | A caller says "I'm the owner" |
+| 1 | Identity | The actor, from the session | A caller says "I'm the owner" |
 | 2 | Valid action | Registered action, correctly typed input | The model invents an action |
-| 3 | Permission | The role or agent may do this to this record; automation is on for the tenant | A technician tries to issue a refund |
+| 3 | Permission | The role or agent may do this to this record; automation is switched on | A technician tries to issue a refund |
 | 4 | Duplicate | Whether this idempotency key has been seen | A retry sends the same booking again |
 | 5 | Current state | Record version, status, prerequisites | The quote was declined a minute ago |
 | 6 | Business policy | Active policy version, consent, opt-outs | The customer opted out of marketing |
@@ -544,7 +576,6 @@ from pydantic import BaseModel
 class Actor(BaseModel):
     """Built from the session, never from model output (rule A2)."""
 
-    tenant_id: str
     actor_id: str
     actor_type: Literal["staff", "agent", "workflow"]
     role: str
@@ -588,7 +619,6 @@ A module saves its change and its event in the same database transaction (transa
 | Field | Purpose |
 |---|---|
 | `event_id` | Unique ID, used to ignore duplicates |
-| `tenant_id` | Business the event belongs to |
 | `event_type` | Name from the table below |
 | `source` | Module that published it |
 | `subject_id` | Record the event is about |
@@ -657,7 +687,7 @@ For example, a client may later use a CRM for customers and jobs while appointme
 | I4 | A booking MUST be reserved in PostgreSQL first, then written to the calendar, then confirmed. Calendars allow overlapping events, so they do not prevent double booking. |
 | I5 | External changes MUST be picked up by notifications **and** by a scheduled reconciliation, because notification channels expire and messages can be lost. |
 | I6 | If a provider lacks an operation, the adapter MUST say so in its capability list. The system then creates a draft or a task for a person; it never pretends the write worked. |
-| I7 | Credentials MUST be stored encrypted, per tenant, and never reach a model. |
+| I7 | Credentials MUST be stored encrypted, on that client's server only, and never reach a model. |
 
 ### Booking write sequence (Proposed)
 
@@ -705,7 +735,7 @@ A CRM is not one port. It usually covers several record types, so its adapter im
 | Jobs | `JobSystemPort` | `jobs` | Native |
 | Estimates | `EstimateSystemPort` | `estimates` | Native |
 
-Keep these ports small until a real CRM exists. `fake_crm` implements them from the start, which proves the opening works without guessing at any one vendor.
+Keep these ports small until a real CRM exists. `fake_crm` implements them first, which proves the opening works without guessing at any one vendor.
 
 **Steps for a new CRM:**
 
@@ -728,7 +758,7 @@ One record has one owner. Other modules store its ID and read it through the own
 
 | Owner | Records |
 |---|---|
-| `platform` | Tenant, User, Role, Permission, ServiceIdentity, SecurityAudit, DataRetentionPolicy, RecordingPolicy, Incident, HealthEvent, FeatureFlag, UsageMeter, BackupRecord, OutboxEvent |
+| `platform` | User, Role, Permission, ServiceIdentity, SecurityAudit, DataRetentionPolicy, RecordingPolicy, Incident, HealthEvent, FeatureFlag, UsageMeter, BackupRecord, OutboxEvent |
 | `business_setup` | Business, Location, BusinessHours, ServiceType, ServiceArea, ServicePolicy, PriceRule, Resource, Skill, EscalationPolicy, KnowledgeDocument, PolicyVersion, RecordAuthority |
 | `channels` | Conversation, CallSession, Message, Transcript, Attachment, ContactChannel, TransferAttempt, DeliveryReceipt, CallOutcome, InteractionEvent |
 | `control` | WorkflowDefinition, WorkflowInstance, WorkflowStep, ScheduledTask, ToolAction, ActionAttempt, IdempotencyKey, ApprovalRequest, ApprovalDecision, ExceptionCase, Priority, Assignment (of an exception), SLA, EscalationAttempt, Handoff, Resolution, AuditEntry |
@@ -771,7 +801,7 @@ The spec uses "inquiry", "lead" and "service request" without separating them.
 ### Data conventions
 
 - Money: fixed-precision decimal plus currency. Never floating point, never calculated by a model.
-- Time: store a consistent instant; display and schedule in the tenant's timezone; handle daylight-saving changes explicitly.
+- Time: store a consistent instant; display and schedule in the business's timezone; handle daylight-saving changes explicitly.
 - Access notes and gate codes: restricted to assigned staff; never in notifications or model context.
 - Card data: never stored, logged, transcribed or sent to a model.
 
@@ -797,31 +827,34 @@ The spec uses "inquiry", "lead" and "service request" without separating them.
 | Questions for a service type | `assistant/playbooks/` |
 | A vehicle-only field or bay constraint | `verticals/automotive/` |
 | A metric or report | `insights/` |
-| Login, roles, tenant isolation, secrets, logging | `platform/` |
+| Login, roles, secrets, logging | `platform/` |
 | Connecting an implementation to an interface | `entrypoints/` |
 
 ---
 
-## 13. MVP scope
+## 13. Build scope and order
 
-The first release covers a reliable path from inquiry to confirmed booking, with handoff to a human.
+Everything in this document is built in the initial phase. There is no MVP and no later phase, so the spec's release labels (MVP, P2, P3) do not apply. Only two things wait:
 
-| Area | In the MVP |
-|---|---|
-| `platform` | Tenancy, roles, security, event delivery, observability |
-| `business_setup` | Services, zones, hours, policies, versioning, internal setup screen |
-| `channels` | Inbound voice, transfer, call outcomes; basic SMS and web intake where validated |
-| `assistant` | Harness, `receptionist`, `call_summary` |
-| `control` | Gateway, durable workflows, approvals, exception queue, audit log |
-| `customers`, `requests` | Verified records, qualification, basic source tagging |
-| `scheduling` | Availability, booking, cancellation, conflict protection |
-| `jobs` | Draft work order linked to the booking |
-| `estimates` | Existing approved quotes and follow-up state; no AI-generated estimates |
-| `insights` | Daily briefing and conversion metrics |
-| `integrations` | Twilio, Google Calendar, Excel and Word, plus `fake_crm`. Outlook calendar follows next (Proposed order) |
-| `verticals` | `home_service` only |
+- **Integrations with clients' real CRMs**, until those clients are onboarded. `fake_crm` stands in for them.
+- **Launching automotive to clients**, until a real shop has validated the workflow, as the spec requires. The code is still built, in step 8.
 
-Do not create `billing`, `care` or `back_office` code until phase 2.
+Each step depends only on the steps before it. The order inside this table is Proposed.
+
+| Step | What is built | Folders |
+|---|---|---|
+| 1. Foundation | Database, login, roles, event delivery, logging, import checks, server installation and updates | `platform`, `entrypoints` |
+| 2. Business rules | Services, hours, zones, prices, staff and skills, versioned policies, knowledge documents | `business_setup` |
+| 3. Safety | Action gateway, approvals, exceptions, audit log, workflows and timers | `control` |
+| 4. Booking | Customers, requests, scheduling, dispatch, Google Calendar | `operations/customers`, `operations/requests`, `operations/scheduling`, `integrations/framework`, `integrations/google_calendar` |
+| 5. Work | Work orders, visits, field notes, estimates | `operations/jobs`, `operations/estimates` |
+| 6. AI and channels | Agent harness, receptionist over text, SMS, email, web forms, live calls, call summary, other agents | `assistant`, `channels`, `integrations/twilio` |
+| 7. After the job | Invoices, payments, complaints, warranty, vendors, materials, fleet, permits | `operations/billing`, `operations/care`, `operations/back_office` |
+| 8. The rest | Reports, briefings, Outlook calendar, Excel, Word, test CRM, automotive | `insights`, `integrations/microsoft_365`, `integrations/fake_crm`, `verticals/automotive` |
+
+- Frontend screens are built together with the area they show.
+- `verticals/home_service` is added from step 4 onwards, when booking and jobs need it.
+- Building a feature does not switch it on for a client. Automatic actions are enabled per client after the checks in the spec's go-live gates.
 
 ---
 
@@ -835,13 +868,16 @@ Do not create `billing`, `care` or `back_office` code until phase 2.
 | C03 to C09 grouped under `operations` as separate modules | Agreed |
 | C11 split into `assistant` and `control`; C03 split into `customers` and `requests` | Agreed |
 | Subagents pattern with the three changes in section 6 | Agreed |
-| MVP starts with `receptionist` and `call_summary` | Agreed |
+| Everything is built in the initial phase, except real client CRMs | Agreed on 24 December 2026. Replaces the spec's release labels |
+| Staff log in with a password or a common provider such as Google | Agreed on 24 December 2026 |
+| `receptionist` and `call_summary` are built before the other agents | Agreed |
 | PostgreSQL | Agreed |
 | DBOS for workflows, Pydantic AI for text agents, Pipecat for voice | Agreed. Pipecat is subject to the phone test below |
 | OpenAI API for the AI models | Agreed |
 | Twilio for phone and SMS | Agreed. Checked on paper only; subject to the phone test below |
 | Google Calendar and Microsoft 365 as default systems; CRMs added per client | Agreed |
 | Clients are set up by the operator, not by themselves | Agreed |
+| One cloud server and one database per client; no multi-tenancy | Agreed on 24 December 2026. Replaces the spec's shared platform |
 | Urgent call rule in section 15 | Agreed |
 | Thin harness with one agent definition and two runners | Proposed |
 | All writes, including staff clicks, go through the gateway | Proposed |
@@ -855,7 +891,7 @@ Do not create `billing`, `care` or `back_office` code until phase 2.
 | Choice | Reason | Main alternative | Known cost |
 |---|---|---|---|
 | DBOS | A library that uses our PostgreSQL, so there is no extra service for one person to run | Temporal, which needs its own server | Several workflow processes need the Conductor add-on (rule T5) |
-| Pydantic AI | Same typed models as FastAPI; supports DBOS and OpenAI | OpenAI Agents SDK, still before version 1.0 | None that affects the MVP |
+| Pydantic AI | Same typed models as FastAPI; supports DBOS and OpenAI | OpenAI Agents SDK, still before version 1.0 | None that affects us now |
 | Pipecat | Connects to Twilio audio directly, with no media server | LiveKit Agents, which needs a media server if self-hosted | We build silence policy and transfer handling ourselves |
 
 ### Open
@@ -863,7 +899,8 @@ Do not create `billing`, `care` or `back_office` code until phase 2.
 | Decision | Who settles it | Notes |
 |---|---|---|
 | Privacy, recording, consent and data location | Qualified privacy reviewer | Needed before the pilot. OpenAI lists text storage but no processing in Canada, and no Canadian option for live voice. Twilio lists only US, Ireland and Australia. Callers' audio will therefore leave Canada |
-| Hosting provider and region, file storage | Technical team, after the privacy review | Must keep the `voice` process always on |
+| Hosting provider and region, file storage | Technical team, after the privacy review | Servers are in the cloud, one per client; the provider is not chosen. Must keep the `voice` process always on |
+| Google app: one shared by all clients, or one per client | Technical team | Each server has its own web address, and Google's verification applies to the app. Decide before the first client connects |
 | OpenAI model for text agents and subagents | Test with our own conversations | Voice starts with `gpt-realtime-2.1` |
 | Email provider | Technical team | Not discussed yet |
 | SMS sending number: local, toll-free or short code | Technical team | See the Twilio limit in section 10 |
@@ -927,7 +964,7 @@ This follows the design as written in sections 2 to 11. The last column points t
 
 | Step | What happens | Module | Main checks | Saved or announced | Gap |
 |---|---|---|---|---|---|
-| 1 | The phone rings and Twilio notifies the system | `channels` | The request is really from Twilio; which business owns this number; automation is on | `CallSession` | |
+| 1 | The phone rings and Twilio notifies the system | `channels` | The request is really from Twilio; the number called is this business's number; automation is on | `CallSession` | |
 | 2 | The assistant greets Maria and says it is automated | `channels`, `assistant` | Current greeting and notices | `InteractionReceived` | W2 |
 | 3 | She describes the leak; the water heater playbook loads | `assistant` | Urgent call rule | Issue in her own words | |
 | 4 | The assistant takes her name, number and address | `customers`, `requests` | Existing customer or new; details read back to her | Customer, contact, property, inquiry | W2, W5 |
