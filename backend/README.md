@@ -29,7 +29,9 @@ Run these before every commit. PostgreSQL must be running.
 | `src/backend/platform/`          | What every area needs: settings, database and logs |
 | `src/backend/platform/identity/` | Users and login                              |
 | `src/backend/platform/events/` | Events: how modules tell each other what happened |
+| `src/backend/business_setup/` | The rulebook, and what the owner lets the agents do |
 | `migrations/`                    | Changes to the database structure, in order  |
-| `tests/` | Tests. `conftest.py` prepares the test database |
+| `tests/` | Tests. `conftest.py` prepares the test database, and `sample_draft.json` is an example company |
 
-Code flows one way: `entrypoints` uses `platform`, never the other way round.
+Code flows one way: `entrypoints` uses `business_setup`, which uses `platform`,
+never the other way round. Other areas may import only `business_setup/contract.py`.

@@ -1,57 +1,59 @@
 """
 REFERENCE FILE - for reading only. The application never imports this file.
 
-UNIT 4: Event delivery
-    BLOCK 1: The outbox
-    BLOCK 2: Delivering events
-    BLOCK 3: The worker process
+STEP 3, UNIT 1: The gateway and the history
+    BLOCK 1: What a request is, and where we record it
+    BLOCK 2: The gateway itself
+    BLOCK 3: Reading the history
 
 Finish and check one block before you start the next. Every file is shown
 complete. Search for "BLOCK 2 -" to jump ahead.
 
 THE PROBLEM
-    When a visit is booked, several parts of the app must react: "jobs" prepares
-    the work, "channels" sends a text, "insights" counts it. If "scheduling"
-    called each of them, it would have to know them all, and one broken part
-    would break the booking itself.
+    Soon, AI agents will book visits and prepare invoices. A model can
+    misunderstand a customer, be tricked by a message, or repeat itself. So it
+    must never do anything directly.
 
-    So "scheduling" only announces: "this visit was booked". That is an EVENT.
-    The others, called CONSUMERS, listen for it (rule D3 of the architecture).
+THE SOLUTION: ONE DOOR
+    An agent can only ASK. The gateway decides, with normal code and no AI.
 
-THE DANGER
-    Imagine that we save the booking, and the power fails before we announce it.
-    The customer is booked, but nobody prepares the job or sends the text.
+    agent or staff --> submit_action()
+                            |
+                       1. Record the request ....... used before? --> first result
+                            |
+                       2. Check it ................. a check says no --> rejected
+                            |
+                       3. Who decides? ............. a person --> needs_approval
+                            |
+                       4. Do it, and record the result
+                            |
+              +-------------+----------------+
+              v             v                v
+          confirmed       failed       outcome_unknown
+         (certainly)  (certainly not)  (a person must look)
 
-THE SOLUTION: AN OUTBOX
-    We save the booking AND the event in PostgreSQL, in one commit. Either both
-    exist or neither does. A separate process, the worker, delivers it later.
-
-    booking + event  --one commit-->  outbox_events
-                                          |
-                                   worker, every second
-                                          |
-                        +-----------------+-----------------+
-                        v                 v                 v
-                      jobs            channels          insights
-                 (each delivery is one row in event_deliveries)
+THE MOST IMPORTANT IDEA
+    "Failed" and "unknown" are different. If a calendar refuses a visit, we may
+    try again. If it does not answer, it may have saved the visit already, and
+    trying again could book Maria twice. So we never repeat an unknown outcome.
 
 GOOD TO KNOW
-    No part of the app publishes a real event yet. The first ones come with
-    approvals in step 3 of the build order. Until then, a small demo proves that
-    the delivery works.
+    No real action exists yet. Booking arrives in step 5, so the tests use a
+    pretend one. An action that needs approval simply waits for now. Unit 2 adds
+    approving, by the owner or an administrator that the owner chose.
 """
 
 
 # =============================================================================
-# BLOCK 1 - THE OUTBOX
+# BLOCK 1 - WHAT A REQUEST IS, AND WHERE WE RECORD IT
 #
 # WHY
-#   An event must never exist without its change, and a change must never happen
-#   without its event.
+#   Every request must leave a trace, also the refused ones. And we must notice
+#   when the same request arrives twice.
 #
 # WHAT
-#   1. Two tables: the events, and who must still receive them.
-#   2. publish_event(): the one function that modules use to announce something.
+#   1. The request and the result, as typed classes.
+#   2. One table, "actions". One row is one request and what happened to it.
 #
 # INSTALL
 #   Nothing new in this whole unit.
@@ -59,123 +61,168 @@ GOOD TO KNOW
 
 
 # -----------------------------------------------------------------------------
-# FILE 1: src/backend/platform/events/__init__.py
+# FILE 1: src/backend/control/__init__.py
 #
 # NEW. Leave it empty.
 # -----------------------------------------------------------------------------
 
 
 # -----------------------------------------------------------------------------
-# FILE 2: src/backend/platform/events/models.py
+# FILE 2: src/backend/control/gateway/__init__.py
 #
-# NEW.
+# NEW. Leave it empty.
 # -----------------------------------------------------------------------------
 
-"""Database tables for events and their delivery."""
+
+# -----------------------------------------------------------------------------
+# FILE 3: src/backend/control/gateway/requests.py
+#
+# NEW. The actor is separate from the request on purpose. A model can write a
+# request, but only our own code can say who is asking.
+# -----------------------------------------------------------------------------
+
+"""What goes into the gateway, and what comes out."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from backend.business_setup.contract import AgentName
+from backend.platform.identity.models import Role
+
+
+# The actor is who asks for the action. Our own code builds it, from the login
+# or from the agent that is running. A model never fills it in, so a caller who
+# says "I am the owner" changes nothing (rule A2).
+@dataclass(frozen=True)
+class StaffActor:
+    user_id: UUID
+    role: Role
+
+
+@dataclass(frozen=True)
+class AgentActor:
+    agent: AgentName
+
+
+Actor = StaffActor | AgentActor
+
+
+class ActionRequest(BaseModel):
+    """One exact action that someone wants to do."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # A new random text for each new wish. A retry sends the SAME key again, and
+    # that is how the gateway knows it is not a second wish.
+    key: str = Field(min_length=1, max_length=200)
+
+    # Plain text, not the Action list, because a model may invent a name. We
+    # want to refuse that and see it in the history.
+    action: str = Field(min_length=1, max_length=100)
+    target_id: UUID | None = None  # the record it is about, such as a visit
+    # Which version of that record the actor saw, to notice later changes.
+    expected_version: int | None = None
+    # The details. JsonValue allows only what can be stored as JSON.
+    input: dict[str, JsonValue] = {}
+
+
+class ActionStatus(StrEnum):
+    RECEIVED = "received"  # saved, but nothing was done yet
+    NEEDS_APPROVAL = "needs_approval"  # waits for a person
+    RUNNING = "running"  # being done at this moment
+    CONFIRMED = "confirmed"  # done, for certain
+    REJECTED = "rejected"  # a check said no
+    FAILED = "failed"  # not done, for certain
+    OUTCOME_UNKNOWN = "outcome_unknown"  # perhaps done, a person must look
+
+
+class ActionResult(BaseModel):
+    """Only "confirmed" means that it happened (rule G4)."""
+
+    action_id: UUID
+    status: ActionStatus
+    reason: str | None = None
+    result_ref: str | None = None  # what was made, such as the ID of a visit
+    replayed: bool = False  # True when this key was already used before
+
+
+# -----------------------------------------------------------------------------
+# FILE 4: src/backend/control/models.py
+#
+# NEW. The other areas save IDs such as grant_id without a foreign key. A foreign
+# key to a table of another area would tie the two areas together.
+# -----------------------------------------------------------------------------
+
+"""Database table for every action that anyone asked for."""
 
 from datetime import datetime
-from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, func, text
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from backend.control.gateway.requests import ActionStatus
 from backend.platform.database import Base
 
 
-class OutboxEvent(Base):
-    """One thing that happened, waiting to be told to other parts of the app.
+class ActionRecord(Base):
+    """One request and its result. Together, these rows are the history."""
 
-    The name comes from an outbox on a desk: letters wait there until someone
-    collects them.
-    """
-
-    __tablename__ = "outbox_events"
-
-    # An index is like the index of a book: it makes finding rows fast. This one
-    # contains only the waiting events, so it stays small as old events pile up.
+    __tablename__ = "actions"
     __table_args__ = (
-        Index(
-            "ix_outbox_events_waiting",
-            "occurred_at",
-            postgresql_where=text("prepared_at IS NULL"),
-        ),
+        # Exactly one of the two must be filled in: a person or an agent.
+        CheckConstraint("(staff_id IS NULL) <> (agent IS NULL)", name="one_actor"),
     )
 
-    event_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    # What happened, for example "AppointmentConfirmed".
-    event_type: Mapped[str]
-    # The module that published it, for example "scheduling".
-    source: Mapped[str]
-    # The record it is about, for example the ID of the appointment.
-    subject_id: Mapped[UUID]
-    # The version of that record. Events can arrive in the wrong order, so a
-    # consumer uses this to ignore news that is older than what it knows.
-    source_version: Mapped[int]
-    # The same ID on everything that one call or click caused.
-    correlation_id: Mapped[UUID]
-    # The version of the payload's format, in case we change its fields later.
-    schema_version: Mapped[int]
-    # The details, stored as JSON.
-    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
-    occurred_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    # When the worker made the list of who must receive it. Empty = not yet.
-    prepared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    # unique=True is what really stops a double booking after a retry:
+    # PostgreSQL refuses a second row with the same key.
+    key: Mapped[str] = mapped_column(unique=True)
 
+    # Who asked.
+    staff_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
+    agent: Mapped[str | None]
 
-class DeliveryStatus(StrEnum):
-    WAITING = "waiting"
-    DONE = "done"
-    # We stopped trying. A person has to look at it.
-    FAILED = "failed"
+    # What they asked for.
+    action: Mapped[str]
+    target_id: Mapped[UUID | None]
+    expected_version: Mapped[int | None]
+    input: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
-
-class EventDelivery(Base):
-    """One event for one consumer. If one consumer fails, the others go on."""
-
-    __tablename__ = "event_deliveries"
-    __table_args__ = (
-        Index(
-            "ix_event_deliveries_waiting",
-            "next_attempt_at",
-            postgresql_where=text("status = 'waiting'"),
-        ),
-    )
-
-    # Two columns together form the primary key. So PostgreSQL itself refuses a
-    # second delivery of the same event to the same consumer.
-    event_id: Mapped[UUID] = mapped_column(
-        ForeignKey("outbox_events.event_id"), primary_key=True
-    )
-    consumer: Mapped[str] = mapped_column(primary_key=True)
-
-    status: Mapped[DeliveryStatus] = mapped_column(
+    # What the gateway decided, and why.
+    status: Mapped[ActionStatus] = mapped_column(
         Enum(
-            DeliveryStatus,
+            ActionStatus,
             native_enum=False,
             length=30,
             values_callable=lambda statuses: [status.value for status in statuses],
         ),
-        default=DeliveryStatus.WAITING,
+        default=ActionStatus.RECEIVED,
     )
-    failed_attempts: Mapped[int] = mapped_column(default=0)
-    next_attempt_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+    reason: Mapped[str | None]
+    result_ref: Mapped[str | None]
+    # Which rules and which permission counted at that moment (rule G5).
+    rules_version: Mapped[int | None]
+    grant_id: Mapped[UUID | None]
+
+    # The same ID as in the logs, to find everything one request caused.
+    correlation_id: Mapped[UUID]
+    # The index makes it fast to show the newest actions first.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
     )
-    # Only the kind of error, such as "TimeoutError". The full message can
-    # contain personal details, so it does not belong in this table.
-    last_error: Mapped[str | None]
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # -----------------------------------------------------------------------------
-# FILE 3: migrations/env.py
+# FILE 5: migrations/env.py
 #
-# REPLACE the whole file. New: the import of the event models. Without that line
-# Alembic does not see the new tables, and the migration comes out empty.
+# CHANGE. One new line: the import of control_models.
 # -----------------------------------------------------------------------------
 
 from logging.config import fileConfig
@@ -183,11 +230,13 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine
 
-# This import looks unused, but it is needed: a table joins Base.metadata only
-# when its file is imported. Every new models.py must be added here.
+# The "models" imports look unused, but they are needed: a table joins
+# Base.metadata only when its file is imported. Add every new models.py here.
+from backend.business_setup import models as business_setup_models  # noqa: F401
+from backend.control import models as control_models  # noqa: F401
+from backend.platform.database import Base
 from backend.platform.events import models as event_models  # noqa: F401
 from backend.platform.identity import models as identity_models  # noqa: F401
-from backend.platform.database import Base
 from backend.platform.settings import Settings
 
 # Show Alembic's messages in the terminal, as described in alembic.ini.
@@ -205,474 +254,1063 @@ with engine.connect() as connection:
         context.run_migrations()
 
 
-# -----------------------------------------------------------------------------
-# FILE 4: src/backend/platform/events/publishing.py
-#
-# NEW.
-# -----------------------------------------------------------------------------
-
-"""How a module announces that something happened."""
-
-from typing import ClassVar
-from uuid import UUID
-
-from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from backend.platform.events.models import OutboxEvent
-
-
-class EventPayload(BaseModel):
-    """The parent of every event's details. Each module's events.py uses it.
-
-    Put IDs in it, not names, phone numbers or addresses. Events are kept, and
-    a consumer can look up the current details with the ID.
-    """
-
-    # ClassVar means: one value for the whole class, not a field of the details.
-    event_type: ClassVar[str]
-    schema_version: ClassVar[int] = 1
-
-
-def publish_event(
-    session: AsyncSession,
-    payload: EventPayload,
-    *,
-    source: str,
-    subject_id: UUID,
-    source_version: int,
-    correlation_id: UUID,
-) -> None:
-    """Put an event in the outbox. It is saved when the caller commits.
-
-    There is no commit here, on purpose. The change and its event must be saved
-    in the same commit: either both exist, or neither does.
-    """
-    session.add(
-        OutboxEvent(
-            event_type=payload.event_type,
-            source=source,
-            subject_id=subject_id,
-            source_version=source_version,
-            correlation_id=correlation_id,
-            schema_version=payload.schema_version,
-            payload=payload.model_dump(mode="json"),
-        )
-    )
-
-
 # =============================================================================
-# STEP 5 - Save all files, then create the migration:
+# STEP 6 - Save all files, then create the migration, inside backend/:
 #
-#     uv run alembic revision --autogenerate -m "add events"
+#     uv run alembic revision --autogenerate -m "add actions"
 #
-# READ the new file. upgrade() must create outbox_events and event_deliveries.
-# Then apply it:
+# Open the new file in migrations/versions/. It should create the table "actions"
+# with a unique "key", a check "one_actor" and an index on "created_at". Then:
 #
 #     uv run alembic upgrade head
 #
 # CHECK BLOCK 1
 #
-#     uv run alembic check         Expected: "No new upgrade operations detected."
+#     uv run alembic check        Expected: "No new upgrade operations detected."
+#     uv run pytest               Expected: 118 passed, as before
 # =============================================================================
 
 
 # =============================================================================
-# BLOCK 2 - DELIVERING EVENTS
+# BLOCK 2 - THE GATEWAY ITSELF
 #
 # WHY
-#   Things go wrong: a consumer has a mistake, the database restarts, the server
-#   loses power. No event may get lost, and one broken consumer may not stop the
-#   others.
+#   If each module made its own checks, one of them would forget one. With one
+#   door, every action gets the same checks, in the same order.
 #
-# HOW ONE ROUND WORKS (about once per second)
-#   1. prepare_deliveries: for each new event, write one row per consumer.
-#   2. deliver_next: take one delivery that is due, and call the consumer.
-#   3. It worked: mark it "done", in the same commit as the consumer's changes.
-#      It failed: undo everything, and try again later.
+# WHAT
+#   1. definitions.py: how one action is described, and the list of all actions.
+#   2. checks.py:      may this happen? It only reads and answers.
+#   3. submit.py:      the door. It records, checks, runs and records again.
+#   4. contract.py:    what other areas may use.
 #
-# THE IMPORTANT TRICK
-#   "Done" and the consumer's changes are saved together. So after a power cut,
-#   either both are saved or the delivery starts again from the beginning.
-#
-#   This protects only changes in OUR database. If a consumer sent a text message
-#   and the power failed before the commit, the message would be sent twice.
-#   That is why consumers do not call outside systems. They start a workflow,
-#   which we build in step 3.
+# WHY WE SAVE THREE TIMES
+#   The gateway saves "received", then "running", then the result. If the power
+#   fails, the last saved word tells us how far we came:
+#       received  nothing was done, so trying again is safe
+#       running   perhaps it was done, so a person must look
 # =============================================================================
 
 
 # -----------------------------------------------------------------------------
-# FILE 6: src/backend/platform/events/delivery.py
+# FILE 7: src/backend/control/gateway/definitions.py
 #
-# NEW.
+# NEW. "check" and "run" are functions that each module will deliver. The gateway
+# calls them, but does not know what a visit or an invoice is.
 # -----------------------------------------------------------------------------
 
-"""Takes events out of the outbox and gives them to their consumers."""
+"""How an action is described to the gateway, and the list of all actions."""
 
-import asyncio
-import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.platform.events.models import DeliveryStatus, EventDelivery, OutboxEvent
-
-logger = logging.getLogger(__name__)
-
-SECONDS_BETWEEN_CHECKS = 1
-SECONDS_TO_WAIT_FOR_DATABASE = 5
-HANDLER_TIMEOUT_SECONDS = 30
-# The wait doubles after each failure: 2, 4, 8 seconds and so on. Twelve
-# attempts take a bit more than an hour in total.
-MAX_ATTEMPTS = 12
-
-SessionFactory = async_sessionmaker[AsyncSession]
+from backend.business_setup.contract import Action, AgentName, LiveRules
+from backend.control.gateway.requests import Actor
+from backend.platform.identity.models import Role
 
 
 @dataclass(frozen=True)
-class Consumer:
-    """Code that wants to know when one type of event happens.
+class ActionContext:
+    """Everything that the functions of one action receive."""
 
-    handle receives an open session and the event. It must follow three rules:
-    - Do not call commit() or rollback(). The delivery code does that.
-    - Be ready to receive the same event again.
-    - Be quick, and do not call outside systems. Start a workflow for that.
+    session: AsyncSession
+    action_id: UUID
+    actor: Actor
+    target_id: UUID | None
+    expected_version: int | None
+    input: Any  # already checked: an object of the action's input_type
+    rules: LiveRules | None  # None only for staff, before the first rules
+
+
+@dataclass(frozen=True)
+class ActionDefinition:
+    """One action that the system can do.
+
+    check looks at the current situation, for example: is this visit still
+    planned, may we text this customer, does the calendar answer? It changes
+    nothing. It raises a ConflictError with the reason if the answer is no.
+
+    run does the work and returns what it made, such as the ID of a visit.
+      - It must NOT commit. The gateway saves the change and the result together.
+      - A ConflictError means: nothing was done. So raise it only before anything
+        outside our database was changed, such as a client's calendar.
+      - Any other error means: we do not know.
     """
 
-    # Saved in the database, so do not rename it later.
-    name: str
-    event_type: str
-    handle: Callable[[AsyncSession, OutboxEvent], Awaitable[None]]
+    input_type: type[BaseModel]
+    # Who may ask for this at all. The owner's permission comes after this.
+    agents: frozenset[AgentName]
+    roles: frozenset[Role]
+    check: Callable[[ActionContext], Awaitable[None]]
+    run: Callable[[ActionContext], Awaitable[str | None]]
+    timeout_seconds: float = 30
 
 
-async def prepare_deliveries(
-    session_factory: SessionFactory, consumers: Sequence[Consumer]
-) -> None:
-    """Write down, for each new event, which consumers must receive it."""
-    async with session_factory() as session:
-        # skip_locked: if another worker is busy with a row, take other rows
-        # instead of waiting for it.
-        events = await session.scalars(
-            select(OutboxEvent)
-            .where(OutboxEvent.prepared_at.is_(None))
-            .order_by(OutboxEvent.occurred_at)
-            .limit(100)
-            .with_for_update(skip_locked=True)
-        )
-        for event in events:
-            event.prepared_at = datetime.now(UTC)
-            session.add_all(
-                EventDelivery(event_id=event.event_id, consumer=consumer.name)
-                for consumer in consumers
-                if consumer.event_type == event.event_type
-            )
-        await session.commit()
-
-
-async def deliver_next(
-    session_factory: SessionFactory, consumers: Sequence[Consumer]
-) -> bool:
-    """Do one delivery that is due. Returns False if there was nothing to do."""
-    handlers = {consumer.name: consumer.handle for consumer in consumers}
-
-    async with session_factory() as session:
-        delivery = await session.scalar(
-            select(EventDelivery)
-            .where(
-                EventDelivery.status == DeliveryStatus.WAITING,
-                EventDelivery.next_attempt_at <= datetime.now(UTC),
-                EventDelivery.consumer.in_(handlers),
-            )
-            .order_by(EventDelivery.next_attempt_at)
-            .limit(1)
-            .with_for_update(skip_locked=True)
-        )
-        if delivery is None:
-            return False
-
-        event_id, consumer = delivery.event_id, delivery.consumer
-        event = await session.get_one(OutboxEvent, event_id)
-
-        # "Done" and the consumer's own changes are saved by the same commit.
-        # If the computer stops halfway, PostgreSQL saves neither of them, and
-        # the delivery is simply done again.
-        delivery.status = DeliveryStatus.DONE
-        try:
-            async with asyncio.timeout(HANDLER_TIMEOUT_SECONDS):
-                await handlers[consumer](session, event)
-            await session.commit()
-            return True
-        # Catching every error is right here: a mistake in one consumer must
-        # not stop the deliveries to all the others.
-        except Exception as error:
-            logger.exception("%s could not handle event %s", consumer, event_id)
-            await session.rollback()
-            error_name = type(error).__name__
-
-    await record_failure(session_factory, event_id, consumer, error_name)
-    return True
-
-
-async def record_failure(
-    session_factory: SessionFactory, event_id: UUID, consumer: str, error_name: str
-) -> None:
-    """Plan the next attempt, or give up after the last one."""
-    async with session_factory() as session:
-        delivery = await session.get_one(EventDelivery, (event_id, consumer))
-        delivery.failed_attempts += 1
-        delivery.last_error = error_name
-        if delivery.failed_attempts >= MAX_ATTEMPTS:
-            delivery.status = DeliveryStatus.FAILED
-            logger.error("Gave up: %s never handled event %s", consumer, event_id)
-        else:
-            wait = timedelta(seconds=2**delivery.failed_attempts)
-            delivery.next_attempt_at = datetime.now(UTC) + wait
-        await session.commit()
-
-
-async def run_event_delivery(
-    session_factory: SessionFactory,
-    consumers: Sequence[Consumer],
-    stop: asyncio.Event,
-) -> None:
-    """Keep delivering until someone calls stop.set()."""
-    while not stop.is_set():
-        pause = SECONDS_BETWEEN_CHECKS
-        try:
-            await prepare_deliveries(session_factory, consumers)
-            if await deliver_next(session_factory, consumers):
-                continue  # There may be more, so look again immediately.
-        except OperationalError as error:
-            logger.warning("Database is not reachable: %s", error)
-            pause = SECONDS_TO_WAIT_FOR_DATABASE
-
-        # Sleep, but wake up at once if we are asked to stop.
-        try:
-            await asyncio.wait_for(stop.wait(), pause)
-        except TimeoutError:
-            pass
+# Every action that the system can do is listed here. An action that is not in
+# this list cannot happen. It is empty until step 5, when booking arrives.
+REGISTERED_ACTIONS: dict[Action, ActionDefinition] = {}
 
 
 # -----------------------------------------------------------------------------
-# FILE 7: demo_events.py
+# FILE 8: src/backend/control/gateway/checks.py
 #
-# NEW and TEMPORARY. Put it directly in backend/. Delete it after the check.
+# NEW. Read check_action from top to bottom: it is the list of checks from
+# section 8 of the architecture document.
 # -----------------------------------------------------------------------------
 
-"""TEMPORARY demo of event delivery. Delete this file after the checks.
+"""The checks that every action must pass before it runs. No AI in here."""
 
-It pretends that one module books a visit and that two others react to it.
-"""
+from dataclasses import dataclass
+from uuid import UUID
 
-import asyncio
-import logging
-from typing import ClassVar
-from uuid import UUID, uuid4
-
-from sqlalchemy import delete, select
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.platform.database import create_database_engine, create_session_factory
-from backend.platform.events.delivery import Consumer, run_event_delivery
-from backend.platform.events.models import EventDelivery, OutboxEvent
-from backend.platform.events.publishing import EventPayload, publish_event
-from backend.platform.settings import Settings
+from backend.business_setup.contract import (
+    CRITICAL_ACTIONS,
+    PermissionLevel,
+    find_permission,
+    get_live_rules,
+)
+from backend.control.gateway.definitions import (
+    REGISTERED_ACTIONS,
+    ActionContext,
+    ActionDefinition,
+)
+from backend.control.gateway.requests import (
+    ActionRequest,
+    ActionStatus,
+    Actor,
+    AgentActor,
+)
+from backend.platform.errors import ConflictError
+from backend.platform.identity.models import Role
 
 
-class DemoVisitBooked(EventPayload):
-    event_type: ClassVar[str] = "DemoVisitBooked"
-    visit_id: UUID
+@dataclass(frozen=True)
+class Decision:
+    """RUNNING means: every check said yes, so go ahead."""
+
+    status: ActionStatus
+    reason: str | None = None
+    context: ActionContext | None = None
+    grant_id: UUID | None = None
 
 
-job_attempts = 0
+async def check_action(
+    session: AsyncSession, action_id: UUID, actor: Actor, request: ActionRequest
+) -> Decision:
+    """Go through the checks in order, and stop at the first no."""
+    # Does this action exist? A model may have invented it.
+    definition = REGISTERED_ACTIONS.get(request.action)
+    if definition is None:
+        return reject("This action does not exist.")
+
+    # May this person or agent ask for it at all?
+    if not may_ask(actor, definition):
+        return reject("You may not ask for this action.")
+
+    # Are the details complete and correct?
+    try:
+        details = definition.input_type.model_validate(request.input)
+    except ValidationError as error:
+        return reject(describe_problems(error))
+
+    # Agents work by the owner's rules. Without rules, they do nothing.
+    rules = await get_live_rules(session)
+    if rules is None and isinstance(actor, AgentActor):
+        return reject("The owner has not published any business rules yet.")
+
+    # Does it fit the current situation? Only the module that owns the record
+    # knows, so we ask that module (rule G2).
+    context = ActionContext(
+        session=session,
+        action_id=action_id,
+        actor=actor,
+        target_id=request.target_id,
+        expected_version=request.expected_version,
+        input=details,
+        rules=rules,
+    )
+    try:
+        await definition.check(context)
+    except ConflictError as error:
+        return reject(str(error), context)
+
+    return await check_who_decides(session, actor, request, context)
 
 
-async def send_text(session: AsyncSession, event: OutboxEvent) -> None:
-    details = DemoVisitBooked.model_validate(event.payload)
-    print(f"TEXT: confirmation for visit {details.visit_id}")
+async def check_who_decides(
+    session: AsyncSession, actor: Actor, request: ActionRequest, context: ActionContext
+) -> Decision:
+    """The last check: go ahead now, or wait for a person?"""
+    if isinstance(actor, AgentActor):
+        permission = await find_permission(session, request.action, actor.agent)
+        if permission.level is PermissionLevel.GRANTED:
+            return Decision(
+                ActionStatus.RUNNING, context=context, grant_id=permission.grant_id
+            )
+    # Staff do their own work without asking, except for critical actions. When
+    # the owner clicks, that click is the approval.
+    elif actor.role is Role.OWNER or request.action not in CRITICAL_ACTIONS:
+        return Decision(ActionStatus.RUNNING, context=context)
 
-
-async def prepare_job(session: AsyncSession, event: OutboxEvent) -> None:
-    global job_attempts
-    job_attempts += 1
-    if job_attempts < 3:
-        raise RuntimeError("Pretend problem")
-    print(f"JOB: prepared, on attempt {job_attempts}")
-
-
-CONSUMERS = [
-    Consumer("demo.send_text", DemoVisitBooked.event_type, send_text),
-    Consumer("demo.prepare_job", DemoVisitBooked.event_type, prepare_job),
-]
-
-
-def book_visit(session: AsyncSession) -> None:
-    visit_id = uuid4()
-    publish_event(
-        session,
-        DemoVisitBooked(visit_id=visit_id),
-        source="demo",
-        subject_id=visit_id,
-        source_version=1,
-        correlation_id=uuid4(),
+    return Decision(
+        ActionStatus.NEEDS_APPROVAL,
+        reason="This waits for approval. It has not been done.",
+        context=context,
     )
 
 
-async def main() -> None:
-    engine = create_database_engine(Settings().database_url.get_secret_value())
-    session_factory = create_session_factory(engine)
+def may_ask(actor: Actor, definition: ActionDefinition) -> bool:
+    if isinstance(actor, AgentActor):
+        return actor.agent in definition.agents
+    return actor.role in definition.roles
 
-    async with session_factory() as session:
-        book_visit(session)
-        await session.commit()  # This booking is saved, so its event is too.
-    async with session_factory() as session:
-        book_visit(session)
-        await session.rollback()  # This one failed, so nobody may hear of it.
 
-    stop = asyncio.Event()
-    asyncio.get_running_loop().call_later(10, stop.set)
-    await run_event_delivery(session_factory, CONSUMERS, stop)
+def reject(reason: str, context: ActionContext | None = None) -> Decision:
+    return Decision(ActionStatus.REJECTED, reason=reason, context=context)
 
-    demo_events = select(OutboxEvent.event_id).where(OutboxEvent.source == "demo")
-    async with session_factory() as session:
-        rows = await session.scalars(
-            select(EventDelivery).where(EventDelivery.event_id.in_(demo_events))
+
+def describe_problems(error: ValidationError) -> str:
+    """Say which details are wrong or missing, so an agent can ask for them."""
+    problems = []
+    for problem in error.errors():
+        where = ".".join(str(part) for part in problem["loc"]) or "input"
+        problems.append(f"{where}: {problem['msg']}")
+    return "; ".join(problems)
+
+
+# -----------------------------------------------------------------------------
+# FILE 9: src/backend/control/gateway/submit.py
+#
+# NEW. Start reading at submit_action. The other functions are its steps.
+# -----------------------------------------------------------------------------
+
+"""The one door that every action goes through."""
+
+import asyncio
+import logging
+from dataclasses import replace
+from uuid import UUID, uuid4
+
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.control.gateway.checks import Decision, check_action
+from backend.control.gateway.definitions import REGISTERED_ACTIONS, ActionContext
+from backend.control.gateway.requests import (
+    ActionRequest,
+    ActionResult,
+    ActionStatus,
+    Actor,
+    StaffActor,
+)
+from backend.control.models import ActionRecord
+from backend.platform.errors import ConflictError, NotAllowedError
+from backend.platform.logs import current_correlation_id
+
+logger = logging.getLogger(__name__)
+
+SessionFactory = async_sessionmaker[AsyncSession]
+
+# In these two, something may still happen. The others are final for now.
+UNFINISHED = {ActionStatus.RECEIVED, ActionStatus.RUNNING}
+
+
+async def submit_action(
+    session_factory: SessionFactory, actor: Actor, request: ActionRequest
+) -> ActionResult:
+    """Check one action, do it if everything says yes, and record the result.
+
+    The gateway opens its own sessions, because it must save each step at once.
+    If the power fails, the last saved step tells us how far we came:
+    "received" means nothing was done, "running" means we do not know.
+    """
+    action_id = await record_request(session_factory, actor, request)
+    if action_id is None:
+        return await find_first_result(session_factory, actor, request)
+
+    try:
+        async with session_factory() as session:
+            decision = await check_action(session, action_id, actor, request)
+    except Exception:
+        logger.exception("Checking action %s failed", action_id)
+        decision = Decision(
+            ActionStatus.FAILED, "The checks could not be completed. Nothing was done."
         )
-        for row in rows:
-            print(f"{row.consumer}: {row.status}, failed {row.failed_attempts} times")
-        # Remove the demo's rows again.
-        await session.execute(
-            delete(EventDelivery).where(EventDelivery.event_id.in_(demo_events))
-        )
-        await session.execute(delete(OutboxEvent).where(OutboxEvent.source == "demo"))
+
+    async with session_factory() as session:
+        await save_decision(session, action_id, decision)
         await session.commit()
-    await engine.dispose()
+
+    if decision.status is not ActionStatus.RUNNING:
+        return ActionResult(
+            action_id=action_id, status=decision.status, reason=decision.reason
+        )
+    return await run_action(session_factory, request, decision.context)
 
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.CRITICAL)  # Hide the pretend problem.
-    asyncio.run(main())
+async def record_request(
+    session_factory: SessionFactory, actor: Actor, request: ActionRequest
+) -> UUID | None:
+    """Save the request first. Return None if this key was used before."""
+    new_row = (
+        insert(ActionRecord)
+        .values(
+            id=uuid4(),
+            **describe_request(actor, request),
+            status=ActionStatus.RECEIVED,
+            correlation_id=current_correlation_id(),
+        )
+        # If two retries arrive at the same moment, PostgreSQL lets one win. The
+        # other one gets no row back, instead of an error.
+        .on_conflict_do_nothing(index_elements=[ActionRecord.key])
+        .returning(ActionRecord.id)
+    )
+    async with session_factory() as session:
+        action_id = await session.scalar(new_row)
+        await session.commit()
+    return action_id
+
+
+async def find_first_result(
+    session_factory: SessionFactory, actor: Actor, request: ActionRequest
+) -> ActionResult:
+    """Answer a retry with what happened the first time. Nothing runs again."""
+    async with session_factory() as session:
+        record = (
+            await session.scalars(
+                select(ActionRecord).where(ActionRecord.key == request.key)
+            )
+        ).one()
+
+    # The same key must mean the same wish by the same actor. Otherwise someone
+    # could be told "confirmed" about something that was never done.
+    for name, value in describe_request(actor, request).items():
+        if getattr(record, name) != value:
+            raise ConflictError("This key was already used for another request.")
+
+    reason = record.reason
+    if record.status in UNFINISHED:
+        reason = "This is still being done. Do not say that it is finished."
+    return ActionResult(
+        action_id=record.id,
+        status=record.status,
+        reason=reason,
+        result_ref=record.result_ref,
+        replayed=True,
+    )
+
+
+def describe_request(actor: Actor, request: ActionRequest) -> dict[str, object]:
+    """The columns that say who asked for what."""
+    is_staff = isinstance(actor, StaffActor)
+    return {
+        **request.model_dump(),
+        "staff_id": actor.user_id if is_staff else None,
+        "agent": None if is_staff else actor.agent.value,
+    }
+
+
+async def run_action(
+    session_factory: SessionFactory, request: ActionRequest, context: ActionContext
+) -> ActionResult:
+    """Do the work. The change and its result are saved in one commit."""
+    definition = REGISTERED_ACTIONS[request.action]
+    action_id = context.action_id
+    try:
+        async with (
+            asyncio.timeout(definition.timeout_seconds),
+            session_factory() as session,
+        ):
+            result_ref = await definition.run(replace(context, session=session))
+            result = ActionResult(
+                action_id=action_id,
+                status=ActionStatus.CONFIRMED,
+                result_ref=result_ref,
+            )
+            await save_result(session, result)
+            await session.commit()
+            return result
+    except (ConflictError, NotAllowedError) as error:
+        # The module refused, so we know that nothing was done.
+        result = ActionResult(
+            action_id=action_id, status=ActionStatus.FAILED, reason=str(error)
+        )
+    except Exception:
+        # For example, a calendar did not answer in time. It may have saved the
+        # visit, so trying again could book it twice.
+        logger.exception("The outcome of action %s is unknown", action_id)
+        result = ActionResult(
+            action_id=action_id,
+            status=ActionStatus.OUTCOME_UNKNOWN,
+            reason="We do not know if this was done. A person must check first.",
+        )
+
+    async with session_factory() as session:
+        await save_result(session, result)
+        await session.commit()
+    return result
+
+
+async def save_decision(
+    session: AsyncSession, action_id: UUID, decision: Decision
+) -> None:
+    rules = decision.context.rules if decision.context else None
+    is_finished = decision.status in (ActionStatus.REJECTED, ActionStatus.FAILED)
+    await session.execute(
+        update(ActionRecord)
+        .where(ActionRecord.id == action_id)
+        .values(
+            status=decision.status,
+            reason=decision.reason,
+            rules_version=rules.version if rules else None,
+            grant_id=decision.grant_id,
+            finished_at=func.now() if is_finished else None,
+        )
+    )
+
+
+async def save_result(session: AsyncSession, result: ActionResult) -> None:
+    await session.execute(
+        update(ActionRecord)
+        .where(ActionRecord.id == result.action_id)
+        .values(
+            status=result.status,
+            reason=result.reason,
+            result_ref=result.result_ref,
+            finished_at=func.now(),
+        )
+    )
+
+
+# -----------------------------------------------------------------------------
+# FILE 10: src/backend/control/contract.py
+#
+# NEW. It only passes names on, so other areas never import the gateway's own
+# files. The test of the import rules checks this.
+# -----------------------------------------------------------------------------
+
+"""PUBLIC: how the rest of the app asks for an action."""
+
+from backend.control.gateway.requests import (
+    ActionRequest,
+    ActionResult,
+    ActionStatus,
+    Actor,
+    AgentActor,
+    StaffActor,
+)
+from backend.control.gateway.submit import submit_action
+
+__all__ = [
+    "ActionRequest",
+    "ActionResult",
+    "ActionStatus",
+    "Actor",
+    "AgentActor",
+    "StaffActor",
+    "submit_action",
+]
+
+
+# -----------------------------------------------------------------------------
+# FILE 11: tests/test_gateway.py
+#
+# NEW. Each test is one promise of the gateway. If you change the gateway later,
+# these tests tell you which promise you broke.
+# -----------------------------------------------------------------------------
+
+"""The gateway, tried with one pretend action: booking a visit."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from conftest import Login
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from test_rulebook import SAMPLE
+
+from backend.business_setup.contract import Action, AgentName, Rulebook
+from backend.business_setup.permissions import grant, list_permissions, revoke
+from backend.business_setup.versions import publish, save_draft
+from backend.control.contract import (
+    ActionRequest,
+    ActionResult,
+    Actor,
+    AgentActor,
+    StaffActor,
+    submit_action,
+)
+from backend.control.gateway.definitions import (
+    REGISTERED_ACTIONS,
+    ActionContext,
+    ActionDefinition,
+)
+from backend.control.models import ActionRecord
+from backend.platform.errors import ConflictError
+from backend.platform.events.models import OutboxEvent
+from backend.platform.events.publishing import EventPayload, publish_event
+from backend.platform.identity.models import Role, User
+from backend.platform.identity.users import find_user_by_email
+
+pytestmark = pytest.mark.anyio
+
+RECEPTIONIST = AgentActor(AgentName.RECEPTIONIST)
+
+
+class VisitDetails(BaseModel):
+    day: str
+    minutes: int
+
+
+class VisitBooked(EventPayload):
+    event_type = "VisitBooked"
+
+
+async def check_visit(context: ActionContext) -> None:
+    if context.input.day == "sunday":
+        raise ConflictError("We are closed on Sunday.")
+
+
+async def book_visit(context: ActionContext) -> str:
+    """Pretend to book. The saved event proves that it happened."""
+    visit_id = uuid4()
+    publish_event(
+        context.session,
+        VisitBooked(),
+        source="test",
+        subject_id=visit_id,
+        source_version=1,
+    )
+    await context.session.flush()
+    return str(visit_id)
+
+
+BOOK = ActionDefinition(
+    input_type=VisitDetails,
+    agents=frozenset({AgentName.RECEPTIONIST}),
+    roles=frozenset({Role.OWNER, Role.DISPATCHER}),
+    check=check_visit,
+    run=book_visit,
+)
+
+
+@pytest.fixture(autouse=True)
+def register(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Register the pretend actions for one test. A test may change them."""
+
+    def change(**changes: Any) -> None:
+        definition = replace(BOOK, **changes)
+        for action in (Action.RESERVE_APPOINTMENT, Action.ISSUE_REFUND):
+            monkeypatch.setitem(REGISTERED_ACTIONS, action, definition)
+
+    change()
+    return change
+
+
+@pytest.fixture
+async def owner(login: Login, session_factory) -> User:
+    """An owner who published the rules and lets the receptionist book."""
+    await login("ana@example.com")
+    async with session_factory() as session:
+        user = await find_user_by_email(session, "ana@example.com")
+        rules = Rulebook.model_validate(SAMPLE)
+        draft = await save_draft(session, user, rules, [], [], None)
+        await publish(session, user, draft)
+        await grant(session, user, Action.RESERVE_APPOINTMENT, AgentName.RECEPTIONIST)
+    return user
+
+
+Submit = Callable[..., Awaitable[ActionResult]]
+
+
+@pytest.fixture
+def submit(session_factory) -> Submit:
+    async def send(actor: Actor = RECEPTIONIST, **changes: Any) -> ActionResult:
+        details = {
+            "key": str(uuid4()),
+            "action": "reserve_appointment",
+            "input": {"day": "monday", "minutes": 60},
+        }
+        request = ActionRequest.model_validate(details | changes)
+        return await submit_action(session_factory, actor, request)
+
+    return send
+
+
+@pytest.fixture
+def count_visits(session_factory) -> Callable[[], Awaitable[int]]:
+    async def count() -> int:
+        async with session_factory() as session:
+            return await session.scalar(select(func.count()).select_from(OutboxEvent))
+
+    return count
+
+
+async def read_record(session_factory, action_id: UUID) -> ActionRecord:
+    async with session_factory() as session:
+        return await session.get_one(ActionRecord, action_id)
+
+
+# --- Yes, no, or wait ---------------------------------------------------------
+
+
+async def test_a_granted_action_runs_and_is_recorded(
+    owner: User, submit: Submit, count_visits, session_factory
+) -> None:
+    result = await submit()
+    assert result.status == "confirmed"
+    assert await count_visits() == 1
+
+    record = await read_record(session_factory, result.action_id)
+    assert (record.agent, record.staff_id) == ("receptionist", None)
+    assert record.result_ref == result.result_ref
+    assert record.rules_version is not None
+    assert record.grant_id is not None
+    assert record.finished_at is not None
+
+
+async def test_a_permission_that_was_taken_back_counts_at_once(
+    owner: User, submit: Submit, count_visits, session_factory
+) -> None:
+    async with session_factory() as session:
+        [permission] = await list_permissions(session)
+        await revoke(session, owner, permission)
+    assert (await submit()).status == "needs_approval"
+    assert await count_visits() == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"action": "book_everything"}, "does not exist"),
+        ({"action": "send_reminder"}, "does not exist"),  # not registered
+        ({"actor": AgentActor(AgentName.CALL_SUMMARY)}, "may not ask"),
+        ({"input": {"day": "monday"}}, "minutes: Field required"),
+        ({"input": {"day": "sunday", "minutes": 60}}, "closed on Sunday"),
+    ],
+)
+async def test_a_failed_check_stops_the_action(
+    owner: User, submit: Submit, count_visits, changes: dict[str, Any], reason: str
+) -> None:
+    result = await submit(**changes)
+    assert result.status == "rejected"
+    assert reason in result.reason
+    assert await count_visits() == 0
+
+
+async def test_critical_actions_wait_for_everyone_but_the_owner(
+    owner: User, submit: Submit, count_visits
+) -> None:
+    dispatcher = StaffActor(owner.id, Role.DISPATCHER)
+    assert (await submit(action="issue_refund")).status == "needs_approval"
+    assert (await submit(dispatcher, action="issue_refund")).status == "needs_approval"
+    assert await count_visits() == 0
+
+    assert (await submit(dispatcher)).status == "confirmed"
+    boss = StaffActor(owner.id, Role.OWNER)
+    assert (await submit(boss, action="issue_refund")).status == "confirmed"
+    technician = StaffActor(owner.id, Role.TECHNICIAN)
+    assert (await submit(technician)).status == "rejected"
+
+
+async def test_agents_do_nothing_without_published_rules(
+    login: Login, submit: Submit
+) -> None:
+    result = await submit()
+    assert result.status == "rejected"
+    assert "business rules" in result.reason
+
+
+# --- Doing it only once -------------------------------------------------------
+
+
+async def test_a_retry_gets_the_first_result(
+    owner: User, submit: Submit, count_visits
+) -> None:
+    first = await submit(key="maria-1")
+    again = await submit(key="maria-1")
+    assert again == first.model_copy(update={"replayed": True})
+    assert await count_visits() == 1
+
+
+async def test_five_retries_at_the_same_moment_book_once(
+    owner: User, submit: Submit, count_visits
+) -> None:
+    results = await asyncio.gather(*(submit(key="maria-1") for _ in range(5)))
+    assert sorted(result.replayed for result in results) == [False] + [True] * 4
+    assert await count_visits() == 1
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"input": {"day": "tuesday", "minutes": 60}},
+        {"action": "issue_refund"},
+        {"target_id": str(uuid4())},
+        {"expected_version": 2},
+        {"actor": AgentActor(AgentName.OPERATIONS_TOOL)},
+    ],
+)
+async def test_a_key_cannot_be_used_for_something_else(
+    owner: User, submit: Submit, changes: dict[str, Any]
+) -> None:
+    await submit(key="maria-1")
+    with pytest.raises(ConflictError):
+        await submit(key="maria-1", **changes)
+
+
+# --- When something goes wrong ------------------------------------------------
+
+
+async def test_a_refusal_while_running_undoes_everything(
+    owner: User, submit: Submit, count_visits, register
+) -> None:
+    async def lose_the_slot(context: ActionContext) -> str:
+        await book_visit(context)
+        raise ConflictError("Someone else just took this time.")
+
+    register(run=lose_the_slot)
+    result = await submit()
+    assert (result.status, result.reason) == (
+        "failed",
+        "Someone else just took this time.",
+    )
+    assert await count_visits() == 0
+
+
+async def test_no_answer_means_unknown_and_is_never_repeated(
+    owner: User, submit: Submit, register, session_factory
+) -> None:
+    calls = []
+
+    async def wait_forever(context: ActionContext) -> str:
+        calls.append(context.action_id)
+        await asyncio.sleep(3)
+        return "never"
+
+    register(run=wait_forever, timeout_seconds=0.1)
+    first = await submit(key="maria-1")
+    assert first.status == "outcome_unknown"
+    assert (await submit(key="maria-1")).status == "outcome_unknown"
+    assert len(calls) == 1
+    record = await read_record(session_factory, first.action_id)
+    assert record.status == "outcome_unknown"
+
+
+async def test_an_error_in_a_check_means_nothing_was_done(
+    owner: User, submit: Submit, count_visits, register
+) -> None:
+    async def crash(context: ActionContext) -> None:
+        raise RuntimeError("The calendar is broken")
+
+    register(check=crash)
+    result = await submit()
+    assert result.status == "failed"
+    assert "calendar" not in result.reason  # details belong in the logs
+    assert await count_visits() == 0
+
+
+async def test_a_power_failure_leaves_the_action_running(
+    owner: User, submit: Submit, register, session_factory
+) -> None:
+    started = asyncio.Event()
+
+    async def start_and_wait(context: ActionContext) -> str:
+        started.set()
+        await asyncio.sleep(60)
+        return "never"
+
+    register(run=start_and_wait)
+    working = asyncio.create_task(submit(key="maria-1"))
+    await started.wait()
+    working.cancel()  # stops the gateway in the middle of its work
+    with pytest.raises(asyncio.CancelledError):
+        await working
+
+    retry = await submit(key="maria-1")
+    assert (retry.status, retry.replayed) == ("running", True)
+    assert "still being done" in retry.reason
 
 
 # =============================================================================
-# CHECK BLOCK 2 - run inside backend/. It takes about 10 seconds:
+# CHECK BLOCK 2
 #
-#     uv run python demo_events.py
+#     uv run pytest tests/test_gateway.py      Expected: 20 passed
+#     uv run ruff check                        Expected: "All checks passed!"
 #
-# Expected:
+# TRY IT: BREAK IT ON PURPOSE
+#   In checks.py, replace
 #
-#     TEXT: confirmation for visit ...
-#     JOB: prepared, on attempt 3
-#     demo.send_text: done, failed 0 times
-#     demo.prepare_job: done, failed 2 times
+#       if permission.level is PermissionLevel.GRANTED:
 #
-# What this proves:
-#   - Only ONE text was sent, although we tried to book two visits. The second
-#     booking was not saved, so nobody heard about it.
-#   - The job consumer failed twice and was tried again, without anyone's help.
-#   - The text did not have to wait for the broken job consumer.
-#
-# Now delete demo_events.py.
+#   with "if True:" and run the tests again. A test about a permission that was
+#   taken back must fail. Then undo it.
 # =============================================================================
 
 
 # =============================================================================
-# BLOCK 3 - THE WORKER PROCESS
+# BLOCK 3 - READING THE HISTORY
 #
 # WHY
-#   The architecture has three processes: api, worker and voice. The API answers
-#   people and must be fast. The worker does the work behind the scenes, so slow
-#   work never makes a page slow.
+#   The owner must be able to see what the agents did, and why something was
+#   refused.
 #
-#   Only one worker may run on each server (rule T5). Events would survive two
-#   workers, but the workflows of step 3 would not.
+# WHAT
+#   One address, GET /actions, for owners and administrators.
 # =============================================================================
 
 
 # -----------------------------------------------------------------------------
-# FILE 8: src/backend/entrypoints/worker.py
+# FILE 12: src/backend/control/history_router.py
+#
+# NEW. It only reads. There is no address here to do an action.
+# -----------------------------------------------------------------------------
+
+"""API address for the history: who asked for what, and what happened."""
+
+from datetime import datetime
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import AwareDatetime, BaseModel, ConfigDict
+from sqlalchemy import select
+
+from backend.control.gateway.requests import ActionStatus
+from backend.control.models import ActionRecord
+from backend.platform.database import DatabaseSession
+from backend.platform.errors import NotAllowedError
+from backend.platform.identity.login_cookie import CurrentUser
+from backend.platform.identity.models import Role
+
+HISTORY_ROLES = {Role.OWNER, Role.ADMINISTRATOR}
+
+
+async def check_may_read_history(user: CurrentUser) -> None:
+    if user.role not in HISTORY_ROLES:
+        raise NotAllowedError("Only owners and administrators can see the history.")
+
+
+# There is no address to send any action you like. Staff use the address of each
+# module, such as "book a visit", and that address asks the gateway.
+router = APIRouter(
+    prefix="/actions",
+    tags=["actions"],
+    dependencies=[Depends(check_may_read_history)],
+)
+
+
+class ActionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    staff_id: UUID | None
+    agent: str | None
+    action: str
+    target_id: UUID | None
+    input: dict[str, Any]
+    status: ActionStatus
+    reason: str | None
+    result_ref: str | None
+    rules_version: int | None
+    grant_id: UUID | None
+    correlation_id: UUID
+    created_at: datetime
+    finished_at: datetime | None
+
+
+@router.get("", response_model=list[ActionResponse])
+async def show_history(
+    session: DatabaseSession,
+    status: ActionStatus | None = None,
+    # To see older ones, send the created_at of the last action you received.
+    before: AwareDatetime | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[ActionRecord]:
+    """Show the newest actions first."""
+    query = select(ActionRecord).order_by(ActionRecord.created_at.desc()).limit(limit)
+    if status is not None:
+        query = query.where(ActionRecord.status == status)
+    if before is not None:
+        query = query.where(ActionRecord.created_at < before)
+    return list(await session.scalars(query))
+
+
+# -----------------------------------------------------------------------------
+# FILE 13: src/backend/entrypoints/api.py
+#
+# CHANGE. Two new lines: the import of history_router, and
+# app.include_router(history_router).
+# -----------------------------------------------------------------------------
+
+"""Starts the API process and connects its parts."""
+
+import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response, status
+from fastapi.responses import JSONResponse
+from starlette.middleware.sessions import SessionMiddleware
+
+from backend.business_setup.permissions_router import router as permissions_router
+from backend.business_setup.router import router as rulebook_router
+from backend.control.history_router import router as history_router
+from backend.entrypoints.request_log import RequestLog
+from backend.platform.database import (
+    create_database_engine,
+    create_session_factory,
+    is_database_reachable,
+)
+from backend.platform.errors import ConflictError, NotAllowedError
+from backend.platform.identity.google import create_google_client
+from backend.platform.identity.google import router as google_router
+from backend.platform.identity.router import router as login_router
+from backend.platform.identity.staff_router import router as staff_router
+from backend.platform.logs import configure_logging
+from backend.platform.settings import Settings
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
+    settings = Settings()
+    app.state.engine = create_database_engine(settings.database_url.get_secret_value())
+    app.state.session_factory = create_session_factory(app.state.engine)
+    app.state.settings = settings
+    app.state.google = create_google_client(settings)
+
+    yield
+
+    await app.state.engine.dispose()
+
+
+app = FastAPI(title="Service Secretary API", lifespan=lifespan)
+
+# Adds the addresses from router.py to the application.
+app.include_router(login_router)
+app.include_router(google_router)
+app.include_router(staff_router)
+app.include_router(rulebook_router)
+app.include_router(permissions_router)
+app.include_router(history_router)
+
+# Remembers, for 10 minutes, which Google login someone started.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=secrets.token_urlsafe(32),
+    session_cookie="google_login",
+    max_age=600,
+    path="/auth/google",
+    https_only=True,
+)
+# Added last, so it is the outermost layer and sees every request.
+app.add_middleware(RequestLog)
+
+
+# When any part of the app raises one of these errors, FastAPI calls the matching
+# function to build the answer. So the endpoints do not each have to catch them.
+@app.exception_handler(NotAllowedError)
+async def answer_not_allowed(request: Request, error: NotAllowedError) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status.HTTP_403_FORBIDDEN)
+
+
+@app.exception_handler(ConflictError)
+async def answer_conflict(request: Request, error: ConflictError) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status.HTTP_409_CONFLICT)
+
+
+@app.get("/health")
+async def check_health(request: Request, response: Response) -> dict[str, str]:
+    """Report whether the app can do its job right now."""
+    if await is_database_reachable(request.app.state.engine):
+        return {"status": "ok"}
+
+    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {"status": "unavailable"}
+
+
+# -----------------------------------------------------------------------------
+# FILE 14: tests/test_action_history.py
 #
 # NEW.
 # -----------------------------------------------------------------------------
 
-"""Starts the worker process: python -m backend.entrypoints.worker"""
+"""Who can read the history, and what it shows."""
 
-import asyncio
-import logging
-import signal
+import pytest
+from conftest import Login
+from httpx2 import AsyncClient
 
-from backend.platform.database import create_database_engine, create_session_factory
-from backend.platform.events.delivery import Consumer, run_event_delivery
-from backend.platform.settings import Settings
+from backend.business_setup.contract import AgentName
+from backend.control.contract import ActionRequest, AgentActor, submit_action
+from backend.platform.identity.models import Role
 
-logger = logging.getLogger(__name__)
-
-# Every consumer in the system is listed here, so you can see in one place who
-# reacts to what. The list is empty until the first module needs an event.
-CONSUMERS: list[Consumer] = []
+pytestmark = pytest.mark.anyio
 
 
-async def run_worker() -> None:
-    settings = Settings()
-    engine = create_database_engine(settings.database_url.get_secret_value())
+async def test_even_an_invented_action_is_in_the_history(
+    login: Login, session_factory
+) -> None:
+    for number in range(3):
+        request = ActionRequest(key=str(number), action="hack", input={"n": number})
+        await submit_action(
+            session_factory, AgentActor(AgentName.RECEPTIONIST), request
+        )
 
-    # Ctrl+C sends SIGINT, and a server that restarts us sends SIGTERM. Both now
-    # mean: finish the delivery you are busy with, then stop.
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for stop_signal in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(stop_signal, stop.set)
+    owner = await login("ana@example.com")
+    newest = (await owner.get("/actions", params={"limit": 2})).json()
+    assert [action["input"]["n"] for action in newest] == [2, 1]
+    assert {a["agent"] for a in newest} == {"receptionist"}
+    assert {a["status"] for a in newest} == {"rejected"}
 
-    logger.info("Worker started with %d consumers", len(CONSUMERS))
-    try:
-        await run_event_delivery(create_session_factory(engine), CONSUMERS, stop)
-    finally:
-        await engine.dispose()
-    logger.info("Worker stopped")
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    asyncio.run(run_worker())
+    page = {"before": newest[-1]["created_at"]}
+    older = (await owner.get("/actions", params=page)).json()
+    assert [action["input"]["n"] for action in older] == [0]
+    confirmed = await owner.get("/actions", params={"status": "confirmed"})
+    assert confirmed.json() == []
 
 
-# -----------------------------------------------------------------------------
-# FILE 9: README.md
-#
-# ADD the first text below the steps of "Start it on your computer", and the
-# table row below the row of platform/identity/.
-# -----------------------------------------------------------------------------
-
-README_STEP = """
-6. `uv run python -m backend.entrypoints.worker` starts the worker, in a second
-   terminal. It delivers events between the parts of the app.
-"""
-
-README_ROW = """
-| `src/backend/platform/events/` | Events: how modules tell each other what happened |
-"""
+async def test_who_may_read_the_history(login: Login, visitor: AsyncClient) -> None:
+    operator = await login("bob@example.com", Role.ADMINISTRATOR)
+    tom = await login("tom@example.com", Role.TECHNICIAN)
+    assert (await operator.get("/actions")).status_code == 200
+    assert (await tom.get("/actions")).status_code == 403
+    assert (await visitor.get("/actions")).status_code == 401
 
 
 # =============================================================================
 # CHECK BLOCK 3 - run inside backend/
 #
-# 1. Start the worker.             Expected: "Worker started with 0 consumers"
+# 1. All tests.                       Expected: 140 passed
 #
-#        uv run python -m backend.entrypoints.worker
+#        uv run pytest
 #
-# 2. In a second terminal, restart the database:
+# 2. The style.                       Expected: no mistakes
 #
-#        docker compose restart database
+#        uv run ruff check
+#        uv run ruff format
 #
-#    Expected: the worker keeps running. It may print "Database is not reachable"
-#    once or twice.
+# 3. Start the API and open http://localhost:8000/docs
+#    Expected: a new part "actions". After you log in, GET /actions answers [],
+#    because no action exists yet.
 #
-# 3. Press Ctrl+C in the worker's terminal.
-#    Expected: "Worker stopped", without a long error.
+#        uv run fastapi dev
+#
+# 4. In README.md, add this row to the table, below business_setup:
+#
+#    | `src/backend/control/` | The gateway: checks and records every action |
 # =============================================================================

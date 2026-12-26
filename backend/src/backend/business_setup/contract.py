@@ -1,0 +1,56 @@
+"""PUBLIC: how the rest of the app reads the rules and permissions."""
+
+from dataclasses import dataclass
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.business_setup.actions import (
+    CRITICAL_ACTIONS,
+    GRANTABLE_ACTIONS,
+    Action,
+    AgentName,
+)
+from backend.business_setup.permissions import (
+    Permission,
+    PermissionLevel,
+    find_permission,
+)
+from backend.business_setup.rulebook import Rulebook
+from backend.business_setup.versions import find_published_version
+
+# What other areas may import from here, including the names from other files.
+__all__ = [
+    "CRITICAL_ACTIONS",
+    "GRANTABLE_ACTIONS",
+    "Action",
+    "AgentName",
+    "LiveRules",
+    "Permission",
+    "PermissionLevel",
+    "Rulebook",
+    "find_permission",
+    "get_live_rules",
+]
+
+
+@dataclass(frozen=True)
+class LiveRules:
+    """The rules, and their version number to record with each decision."""
+
+    version: int
+    rulebook: Rulebook
+
+
+async def get_live_rules(session: AsyncSession) -> LiveRules | None:
+    """Return the published rules, or None if the owner published nothing yet.
+
+    Call this for every decision, and do not keep the result. Then a new price
+    is used from the next question on.
+    """
+    published = await find_published_version(session)
+    if published is None:
+        return None
+    return LiveRules(
+        version=published.number,
+        rulebook=Rulebook.model_validate(published.rulebook),
+    )

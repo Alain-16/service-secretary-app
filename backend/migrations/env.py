@@ -3,10 +3,10 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine
 
+# The "models" imports look unused, but they are needed: a table joins
+# Base.metadata only when its file is imported. Add every new models.py here.
+from backend.business_setup import models as business_setup_models  # noqa: F401
 from backend.platform.database import Base
-
-# This import looks unused, but it is needed: a table joins Base.metadata only
-# when its file is imported. Every new models.py must be added here.
 from backend.platform.events import models as event_models  # noqa: F401
 from backend.platform.identity import models as identity_models  # noqa: F401
 from backend.platform.settings import Settings

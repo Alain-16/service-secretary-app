@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Version | 0.7 (draft for the development team) |
-| Date | 25 December 2026 |
+| Version | 0.8 (draft for the development team) |
+| Date | 26 December 2026 |
 | Source | AI Service Operations Secretary, Product Specification v1.0 ("the spec") |
 | Deployment | One cloud server per client. Each installation serves one business |
 | Backend | Python, FastAPI, modular monolith |
@@ -82,7 +82,7 @@ An **area** is a top-level folder in the backend package. A **module** is a unit
 | Area | Spec | Responsibility |
 |---|---|---|
 | `platform` | C14 | Identity, roles, security, database access, event delivery, observability |
-| `business_setup` | C01 | Versioned business policy: services, hours, zones, prices, rules, knowledge |
+| `business_setup` | C01 | The versioned rulebook: services, hours, zones, prices, approved answers. Also what the owner has granted |
 | `channels` | C02 | Calls, SMS, email, web forms, conversation state, transfers, delivery |
 | `assistant` | C11 (AI half) | Agents, subagents, playbooks, agent harness |
 | `control` | C11 (engine half), C12 | Action gateway, workflows, approvals, exceptions, audit log |
@@ -231,7 +231,7 @@ Taken from the UI surfaces in spec section 18.
 |---|---|
 | Owner workspace | Today, inbox, customers, schedule, jobs and estimates, billing and aftercare, approvals and exceptions, reports, settings and integrations |
 | Technician view | Assigned jobs, status, photos and voice notes, draft completion |
-| Admin | Provider health, policy drafts, roles, audit, consent |
+| Admin | Provider health, rulebook drafts, roles, audit, consent |
 
 Customers use existing channels and secure links. They do not install an app.
 
@@ -379,14 +379,14 @@ Otherwise write a tool: a typed function with no AI.
 | `owner_copilot` | Main agent with its own permissions | Owner UI | 6 |
 | `operations_tool` | Core subagent | Any agent or workflow | 6 |
 | `call_summary` | Subagent | Any agent or workflow; usually after a call | 7 |
-| `document_reader` | Subagent | Any agent or workflow | 8 |
+| `document_reader` | Subagent. The first agent we build; it reads a client's rulebook into a draft | Any agent or workflow | 4 (rulebooks), 8 (other documents) |
 | `field_notes` | Subagent | Any agent or workflow; usually on a voice note upload | 8 |
 | `estimate_drafter` | Subagent; code calculates totals | Any agent or workflow | 8 |
 | Find customer, check availability, book, send message | Tools | Agents that are allowed to use them | 4 to 6 |
 
 ### `operations_tool`
 
-It works in the tools the client already uses: calendar, spreadsheets, documents and CRM. It books and moves appointments, schedules work, updates agreed spreadsheets and carries out other commands.
+It works in the tools the client already uses: calendar, spreadsheets, documents and CRM. It books and moves appointments, schedules work, updates agreed spreadsheets and carries out other commands. It also imports business rules from these tools, see [How rules enter the system](#how-rules-enter-the-system).
 
 Example: the owner tells `owner_copilot`, "Tom is sick tomorrow. Move his visits to Friday and update the job sheet." The copilot passes this on. `operations_tool` reads the calendar, works out the steps, submits each one to the gateway, and reports what was done, what failed and what needs a decision.
 
@@ -434,7 +434,7 @@ The owner decides what the system may do by itself.
 |---|---|---|
 | **Ask first** (default) | The action waits for the owner's approval | Everything, until the owner grants it |
 | **Granted** | The system acts by itself and reports it | Book a routine visit, send a confirmation, update an agreed spreadsheet |
-| **Critical** | The owner approves the exact action every time | See the list below |
+| **Critical** | A person approves the exact action every time | See the list below |
 
 **Critical actions:**
 
@@ -450,7 +450,17 @@ How permission works:
 - It is given for one type of action, such as "book routine visits", and can be limited to one agent.
 - Only the owner can give it, while logged in. An agent can never give, widen or approve a permission.
 - The owner can take it back at any time. The gateway checks it again just before each action, so this takes effect immediately.
-- The owner can mark more actions as critical, but cannot turn off approval for the critical list.
+- An action that the owner has not granted waits for approval every time, exactly like a critical one. So there is no separate way to mark more actions as critical; the owner simply does not grant them.
+- Nobody can grant a critical action, not even the owner.
+- A permission for all agents replaces the ones for single agents, so taking it back stops everyone.
+- Permissions are never deleted. Each one records who gave it, who took it back, and when.
+
+Who approves an action that waits:
+
+- The owner, always.
+- An administrator, if the owner chose that person as the one the system reports to. Other administrators can see the list but not decide.
+- Giving and taking back permissions stays with the owner alone.
+- A request expires after 24 hours, or earlier if the visit would already have started. Silence never approves. An expired request goes to the exceptions list.
 - Permission replaces the question to the owner, not the other checks. Business rules, consent and conflict checks always apply.
 
 ### How agents work together
@@ -463,7 +473,7 @@ They do not chat freely. One agent sends a typed request and receives a typed re
 
 | ID | Rule |
 |---|---|
-| A1 | An agent or subagent MAY act only when the owner has granted that type of action, and only through the gateway. Critical actions MUST have the owner's approval of the exact action, every time. (Changed on 25 December 2026. Before, subagents could never act.) |
+| A1 | An agent or subagent MAY act only when the owner has granted that type of action, and only through the gateway. Critical actions MUST have the approval of the owner, or of the administrator the owner chose, for the exact action, every time. (Changed on 25 December 2026. Before, subagents could never act.) |
 | A2 | The model MUST NOT supply identity. User and role come from the session, so "I'm the owner" on a call unlocks nothing. |
 | A3 | State MUST live in the database. Intake details are saved as they are confirmed, so a dropped call loses nothing. |
 | A4 | Every agent and subagent MUST have typed input and output, allowed tools, a time limit, a version and a test set. |
@@ -476,6 +486,51 @@ They do not chat freely. One agent sends a typed request and receives a typed re
 ### Playbooks
 
 A playbook holds the questions and guidance for one service type. The receptionist loads the one it needs, so a water heater call and a commercial installation get different questions from the same agent. Playbooks guide the conversation; prices and rules come from `business_setup`.
+
+### How rules enter the system
+
+Nobody types the business rules into forms. The system adapts to what the client already has.
+
+```mermaid
+flowchart LR
+    pdf[PDF rulebook] --> reader[document_reader]
+    tools[CRM, Google, Microsoft] --> ops[operations_tool]
+    reader --> draft[draft rulebook]
+    ops --> draft
+    draft --> check[code checks it]
+    check --> owner[owner answers gaps and approves]
+    owner --> live[live rulebook]
+```
+
+1. The owner uploads a document, or gives the system access to their tools.
+2. An agent finds the rules and puts them in the rulebook's structure.
+3. Code checks the structure and links, and lists what is missing or in conflict.
+4. The owner answers short questions about the gaps, in their own words.
+5. The owner reads a summary of the changes and publishes the version.
+
+When a source changes, the agent prepares a new draft that shows only the differences.
+
+| ID | Rule |
+|---|---|
+| B1 | An agent MUST NOT publish rules. It only prepares drafts; the owner publishes. |
+| B2 | Every imported rule MUST keep its source, such as the file, page and quoted text. |
+| B3 | Missing rules stay marked as unknown, and an agent that meets one takes a message. If two sources disagree, the owner chooses. |
+| B4 | A document or connected tool MUST NOT grant permissions. Only the owner can, while logged in. |
+
+**Storage.** The table `policy_versions` has one row per version, and each row holds the complete rulebook in one `JSONB` column. The Python class `Rulebook` defines and checks what is inside. Two more columns hold the source of each rule and the open conflicts between sources; agents never read these.
+
+- A version's content never changes. A correction is a new version, so the owner approves exactly what they saw.
+- Only one version is published at a time, and agents read only that one.
+- A draft records which version was live when the work on it started. If other rules went live since then, it can no longer be saved, corrected or published.
+- A draft with an open conflict cannot be published. Only the owner can choose between two sources.
+- Gaps do not stop publishing. Code finds them again for each review, so the list is never out of date.
+- When a person corrects a rule, that person becomes its source, and the old quote is removed from the new version.
+- The review lists every known rule without a source. From step 4, the harness refuses an agent's draft that has any (rule B2).
+- Going back means publishing a copy of an old version.
+- An unknown value is stored as `null`. An empty list means "none", so a day with no opening periods is closed.
+- `ActionPermission` has its own table, so the owner can take a permission back immediately.
+
+Data that is large or changes all the time, such as customers, bookings, staff time off or a supplier's catalogue, gets normal tables instead.
 
 ---
 
@@ -601,6 +656,8 @@ The gateway checks every action before it runs: **may this actor do exactly this
 
 Reads use a shorter path: checks 1, 2 and 3.
 
+The code saves the request first and does check 4 at that moment, because PostgreSQL's unique key is what really stops a duplicate. The other checks follow in this order.
+
 ### Decision flow
 
 ```mermaid
@@ -635,13 +692,13 @@ flowchart TD
 
 | ID | Rule |
 |---|---|
-| G1 | AI actions, staff clicks and workflow steps MUST all use the gateway. (Proposed for staff and workflows; the spec requires it for agents.) |
+| G1 | AI actions, workflow steps and staff clicks about customers, bookings and money MUST all use the gateway. Changing staff, business rules or permissions keeps its own checks. |
 | G2 | The gateway MUST ask the owning module about business state through its contract. It MUST NOT copy that module's rules. |
 | G3 | The owning module MUST protect the final write. Two callers can both pass the checks for the last slot, so `scheduling` needs a database constraint or the external calendar's own conflict check. |
 | G4 | Nothing may be described to a customer as done until the result is `confirmed`. |
 | G5 | Every decision that changes something MUST be logged with actor, policy version, approval reference and result. |
 | G6 | An approval covers one exact action. A materially different action needs a new approval. |
-| G7 | Critical actions MUST always need the owner's approval of the exact action. The critical list is in the gateway's code, so no setting and no agent can switch it off. |
+| G7 | Critical actions MUST always need approval of the exact action, by the owner or the administrator the owner chose. The critical list is in code (`business_setup/actions.py`) and the gateway checks it, so no setting and no agent can switch it off. |
 
 ### Contracts (Proposed)
 
@@ -841,7 +898,7 @@ One record has one owner. Other modules store its ID and read it through the own
 | Owner | Records |
 |---|---|
 | `platform` | User, Role, Permission, ServiceIdentity, SecurityAudit, DataRetentionPolicy, RecordingPolicy, Incident, HealthEvent, FeatureFlag, UsageMeter, BackupRecord, OutboxEvent |
-| `business_setup` | Business, Location, BusinessHours, ServiceType, ServiceArea, ServicePolicy, PriceRule, Resource, Skill, EscalationPolicy, KnowledgeDocument, PolicyVersion, RecordAuthority, ActionPermission (what the owner has granted) |
+| `business_setup` | PolicyVersion, which holds the complete rulebook (Business, Location, BusinessHours, ServiceType, ServiceArea, PriceRule, approved answers); ServicePolicy, Resource, Skill, EscalationPolicy, KnowledgeDocument, RecordAuthority, ActionPermission (what the owner has granted) |
 | `channels` | Conversation, CallSession, Message, Transcript, Attachment, ContactChannel, TransferAttempt, DeliveryReceipt, CallOutcome, InteractionEvent |
 | `control` | WorkflowDefinition, WorkflowInstance, WorkflowStep, ScheduledTask, ToolAction, ActionAttempt, IdempotencyKey, ApprovalRequest, ApprovalDecision, ExceptionCase, Priority, Assignment (of an exception), SLA, EscalationAttempt, Handoff, Resolution, AuditEntry |
 | `customers` | Customer, Contact, AuthorizedContact, Asset, Property, Vehicle, IdentityMatch, ConsentRecord, CustomerPreference |
@@ -902,7 +959,7 @@ The spec uses "inquiry", "lead" and "service request" without separating them.
 | The interface that provider code implements | `ports.py` of the module that needs it; `platform` if several need it |
 | A process that waits, retries or spans several modules | `control/workflows/` |
 | What the owner has granted | `ActionPermission` in `business_setup`, enforced in `control/gateway/` |
-| A critical action | The list in `control/gateway/` (rule G7) |
+| A critical action | The list in `business_setup/actions.py`, enforced in `control/gateway/` (rule G7) |
 | A task for a human to resolve | `control/exceptions/` |
 | Silence, hold or interruption behaviour on calls | `channels/voice/` |
 | A prompt or agent setting | `assistant/agents/<name>/` or `assistant/subagents/<name>/` |
@@ -927,14 +984,29 @@ Each step depends only on the steps before it. The order inside this table is Pr
 | Step | What is built | Folders |
 |---|---|---|
 | 1. Foundation | Database, login, roles, event delivery, logging, import checks | `platform`, `entrypoints` |
-| 2. Business rules | What the agents must know: services, hours, zones, prices, staff and skills, approved answers, granted permissions | `business_setup` |
+| 2. Business rules | Where the rules are kept: the rulebook and its versions, the source of each rule, the list of gaps, granted permissions. Tested with a sample rulebook | `business_setup` |
 | 3. Safety | Action gateway, critical actions, approvals, exceptions, audit log, workflows and timers | `control` |
-| 4. Agent harness and first agent | The harness in five units, see below. Then the receptionist over text, which answers questions and takes messages for the owner | `assistant`, conversation records in `channels` |
+| 4. Agent harness and first agents | The harness in five units, see below. Then `document_reader`, which turns a PDF rulebook into a draft, with the screen where the owner approves it. Then the receptionist over text, which answers questions and takes messages for the owner | `assistant`, conversation records in `channels` |
 | 5. Booking | Customers, requests, scheduling, dispatch, Google Calendar, SMS, email, web forms. The receptionist can now book | `operations/customers`, `operations/requests`, `operations/scheduling`, `integrations/framework`, `integrations/google_calendar`, `integrations/twilio`, `channels/messaging`, `channels/web_forms` |
-| 6. Operations agent | `operations_tool` and `owner_copilot`, agents working together, Google Sheets, Outlook calendar, Excel, Word, test CRM | `assistant`, `integrations/google_sheets`, `integrations/microsoft_365`, `integrations/fake_crm` |
+| 6. Operations agent | `operations_tool` and `owner_copilot`, agents working together, Google Sheets, Outlook calendar, Excel, Word, test CRM. `operations_tool` can now import business rules from these tools | `assistant`, `integrations/google_sheets`, `integrations/microsoft_365`, `integrations/fake_crm` |
 | 7. Phone calls | Live calls with the receptionist, transfer to a person, `call_summary` | `channels/voice`, `assistant` |
-| 8. Work and money | Work orders, estimates, invoices, complaints, vendors and materials, each with its agent: `field_notes`, `estimate_drafter`, `document_reader` | `operations/jobs`, `operations/estimates`, `operations/billing`, `operations/care`, `operations/back_office`, `assistant` |
+| 8. Work and money | Work orders, estimates, invoices, complaints, vendors and materials, with their agents: `field_notes`, `estimate_drafter`, and `document_reader` for other kinds of documents | `operations/jobs`, `operations/estimates`, `operations/billing`, `operations/care`, `operations/back_office`, `assistant` |
 | 9. Before the first client | Reports and daily briefing, automotive, server installation, updates and backups | `insights`, `verticals/automotive`, `entrypoints` |
+
+The three units in step 2:
+
+1. Rulebook and versions: all rule types, checks, comparing and publishing
+2. Sources and gaps: where each rule came from, what is missing, what conflicts
+3. The owner's permissions
+
+Staff and skills are added in step 5, when scheduling needs them.
+
+The four units in step 3:
+
+1. Gateway and history: the checks, protection against doing something twice, a record of every request
+2. Approvals: approve or decline one exact action, expiry, who may decide
+3. Exceptions: what needs a person, and who is responsible
+4. Workflows and timers: work that waits and continues after a restart
 
 The five harness units in step 4:
 
@@ -965,7 +1037,9 @@ The five harness units in step 4:
 | The system acts by itself once the owner grants permission, except for critical actions | Agreed on 25 December 2026. The critical list is Agreed too |
 | Everything is built in the initial phase, except real client CRMs | Agreed on 24 December 2026. Replaces the spec's release labels |
 | Staff log in with a password or a common provider such as Google | Agreed on 24 December 2026 |
-| `receptionist` is built first, then `operations_tool` with `owner_copilot`, then `call_summary` | Proposed on 25 December 2026. Replaces the earlier order |
+| `document_reader` is built first, then `receptionist`, then `operations_tool` with `owner_copilot`, then `call_summary` | Agreed on 26 December 2026. Replaces the earlier order |
+| Business rules are imported from the client's documents and tools, not typed into forms. Rules B1 to B4 in section 6 | Agreed on 26 December 2026 |
+| Each version of the rules is one complete rulebook in one database row | Agreed on 26 December 2026 |
 | PostgreSQL | Agreed |
 | DBOS for workflows, Pydantic AI for text agents, Pipecat for voice | Agreed. Pipecat is subject to the phone test below |
 | OpenAI API for the AI models | Agreed |
@@ -975,7 +1049,8 @@ The five harness units in step 4:
 | One cloud server and one database per client; no multi-tenancy | Agreed on 24 December 2026. Replaces the spec's shared platform |
 | Urgent call rule in section 15 | Agreed |
 | The harness is a core part that every agent runs in, with one agent definition and two runners | Agreed on 25 December 2026. Rules H1 to H5 are Proposed |
-| All writes, including staff clicks, go through the gateway | Proposed |
+| Staff clicks about customers, bookings and money go through the gateway | Agreed on 26 December 2026 |
+| The owner approves waiting actions, or an administrator the owner chose. Requests expire after 24 hours | Agreed on 26 December 2026 |
 | Record owners and terms in section 11 | Proposed |
 | Direct call order, area imports and shared interfaces in section 5 | Proposed |
 | Technology rules T1 to T8 in section 5 | Proposed |

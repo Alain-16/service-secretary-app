@@ -8,6 +8,8 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
+from backend.business_setup.permissions_router import router as permissions_router
+from backend.business_setup.router import router as rulebook_router
 from backend.entrypoints.request_log import RequestLog
 from backend.platform.database import (
     create_database_engine,
@@ -43,6 +45,8 @@ app = FastAPI(title="Service Secretary API", lifespan=lifespan)
 app.include_router(login_router)
 app.include_router(google_router)
 app.include_router(staff_router)
+app.include_router(rulebook_router)
+app.include_router(permissions_router)
 
 # Remembers, for 10 minutes, which Google login someone started.
 app.add_middleware(

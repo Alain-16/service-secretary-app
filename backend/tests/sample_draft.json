@@ -1,0 +1,233 @@
+{
+  "rulebook": {
+    "profile": {
+      "name": "Example Plumbing",
+      "timezone": "America/Vancouver",
+      "phone": "250-555-0100"
+    },
+    "locations": [
+      {
+        "id": "main",
+        "city": "Kelowna",
+        "hours": {
+          "monday": [
+            {
+              "opens": "08:00",
+              "closes": "17:00"
+            }
+          ],
+          "tuesday": [
+            {
+              "opens": "08:00",
+              "closes": "17:00"
+            }
+          ],
+          "wednesday": [
+            {
+              "opens": "08:00",
+              "closes": "17:00"
+            }
+          ],
+          "thursday": [
+            {
+              "opens": "08:00",
+              "closes": "17:00"
+            }
+          ],
+          "friday": [
+            {
+              "opens": "08:00",
+              "closes": "16:00"
+            }
+          ],
+          "saturday": [],
+          "sunday": null
+        },
+        "closed_dates": [
+          "2027-01-01"
+        ]
+      }
+    ],
+    "zones": [
+      {
+        "id": "kelowna",
+        "name": "Kelowna"
+      },
+      {
+        "id": "west_kelowna",
+        "name": "West Kelowna"
+      }
+    ],
+    "services": [
+      {
+        "id": "drain_cleaning",
+        "name": "Drain cleaning",
+        "offered": true,
+        "zone_ids": [
+          "kelowna",
+          "west_kelowna"
+        ],
+        "price": {
+          "type": "fixed",
+          "amount": "180.00"
+        }
+      },
+      {
+        "id": "general_repair",
+        "name": "General plumbing repair",
+        "offered": true,
+        "zone_ids": [
+          "kelowna",
+          "west_kelowna"
+        ],
+        "price": {
+          "type": "hourly",
+          "amount": "125.00"
+        }
+      },
+      {
+        "id": "water_heater",
+        "name": "Water heater replacement",
+        "offered": true,
+        "zone_ids": [
+          "kelowna"
+        ],
+        "price": {
+          "type": "needs_quote"
+        }
+      },
+      {
+        "id": "tap_repair",
+        "name": "Tap repair",
+        "offered": true
+      },
+      {
+        "id": "gas_lines",
+        "name": "Gas lines",
+        "offered": false
+      }
+    ],
+    "fees": [
+      {
+        "id": "call_out",
+        "name": "Call-out fee",
+        "amount": null,
+        "when_it_applies": "Every visit during opening hours."
+      }
+    ],
+    "approved_answers": [
+      {
+        "id": "insured",
+        "question": "Are you insured?",
+        "answer": "Yes, we are fully insured."
+      }
+    ]
+  },
+  "sources": [
+    {
+      "where": "profile.name",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 1",
+      "quote": "Example Plumbing"
+    },
+    {
+      "where": "profile.phone",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 1",
+      "quote": "Call us: 250-555-0100"
+    },
+    {
+      "where": "locations.main",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 1",
+      "quote": "Our shop in Kelowna is open Mon-Thu 8-5, Fri 8-4, closed Saturdays and on 1 January 2027."
+    },
+    {
+      "where": "zones.kelowna",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 1",
+      "quote": "We serve Kelowna and West Kelowna."
+    },
+    {
+      "where": "zones.west_kelowna",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 1",
+      "quote": "We serve Kelowna and West Kelowna."
+    },
+    {
+      "where": "services.drain_cleaning",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 2",
+      "quote": "Drain cleaning, all areas: $180"
+    },
+    {
+      "where": "services.general_repair",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 2",
+      "quote": "General plumbing repair, all areas: $125 per hour"
+    },
+    {
+      "where": "services.water_heater",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 2",
+      "quote": "Water heater replacement (Kelowna only): by quote"
+    },
+    {
+      "where": "services.tap_repair",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 2",
+      "quote": "We also repair taps."
+    },
+    {
+      "where": "services.gas_lines",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 3",
+      "quote": "We do not work on gas lines."
+    },
+    {
+      "where": "fees.call_out",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 3",
+      "quote": "A call-out fee applies to every visit during opening hours."
+    },
+    {
+      "where": "approved_answers.insured",
+      "kind": "document",
+      "name": "rulebook.pdf",
+      "place": "page 4",
+      "quote": "Yes, we are fully insured."
+    }
+  ],
+  "conflicts": [
+    {
+      "where": "fees.call_out.amount",
+      "options": [
+        {
+          "value": "120.00",
+          "kind": "document",
+          "name": "rulebook.pdf",
+          "place": "page 3",
+          "quote": "Call-out fee: $120"
+        },
+        {
+          "value": "135.00",
+          "kind": "tool",
+          "name": "Price list 2026 (Google Sheets)",
+          "place": "Prices!B4",
+          "quote": "Call-out 135"
+        }
+      ]
+    }
+  ]
+}
