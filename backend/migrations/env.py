@@ -3,11 +3,12 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine
 
+from backend.platform.database import Base
+
 # This import looks unused, but it is needed: a table joins Base.metadata only
 # when its file is imported. Every new models.py must be added here.
 from backend.platform.events import models as event_models  # noqa: F401
 from backend.platform.identity import models as identity_models  # noqa: F401
-from backend.platform.database import Base
 from backend.platform.settings import Settings
 
 # Show Alembic's messages in the terminal, as described in alembic.ini.

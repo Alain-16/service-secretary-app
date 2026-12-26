@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
+from backend.entrypoints.request_log import RequestLog
 from backend.platform.database import (
     create_database_engine,
     create_session_factory,
@@ -18,11 +19,13 @@ from backend.platform.identity.google import create_google_client
 from backend.platform.identity.google import router as google_router
 from backend.platform.identity.router import router as login_router
 from backend.platform.identity.staff_router import router as staff_router
+from backend.platform.logs import configure_logging
 from backend.platform.settings import Settings
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
     settings = Settings()
     app.state.engine = create_database_engine(settings.database_url.get_secret_value())
     app.state.session_factory = create_session_factory(app.state.engine)
@@ -50,6 +53,8 @@ app.add_middleware(
     path="/auth/google",
     https_only=True,
 )
+# Added last, so it is the outermost layer and sees every request.
+app.add_middleware(RequestLog)
 
 
 # When any part of the app raises one of these errors, FastAPI calls the matching

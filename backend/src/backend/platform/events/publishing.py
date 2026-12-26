@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.platform.events.models import OutboxEvent
+from backend.platform.logs import current_correlation_id
 
 
 class EventPayload(BaseModel):
@@ -28,7 +29,6 @@ def publish_event(
     source: str,
     subject_id: UUID,
     source_version: int,
-    correlation_id: UUID,
 ) -> None:
     """Put an event in the outbox. It is saved when the caller commits.
 
@@ -41,7 +41,8 @@ def publish_event(
             source=source,
             subject_id=subject_id,
             source_version=source_version,
-            correlation_id=correlation_id,
+            # The request, call or event that caused this one.
+            correlation_id=current_correlation_id(),
             schema_version=payload.schema_version,
             payload=payload.model_dump(mode="json"),
         )

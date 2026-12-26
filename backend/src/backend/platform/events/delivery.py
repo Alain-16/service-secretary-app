@@ -12,6 +12,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.platform.events.models import DeliveryStatus, EventDelivery, OutboxEvent
+from backend.platform.logs import correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,8 @@ async def deliver_next(
 
         event_id, consumer = delivery.event_id, delivery.consumer
         event = await session.get_one(OutboxEvent, event_id)
+        # Logs and new events from this consumer get the ID of the original cause.
+        correlation_id.set(event.correlation_id)
 
         # "Done" and the consumer's own changes are saved by the same commit.
         # If the computer stops halfway, PostgreSQL saves neither of them, and

@@ -6,6 +6,7 @@ import signal
 
 from backend.platform.database import create_database_engine, create_session_factory
 from backend.platform.events.delivery import Consumer, run_event_delivery
+from backend.platform.logs import configure_logging
 from backend.platform.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -35,5 +36,5 @@ async def run_worker() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging()
     asyncio.run(run_worker())

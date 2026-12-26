@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.platform.identity.models import User, UserLogin
 from backend.platform.identity.passwords import hash_password, is_password_correct
-from backend.platform.identity.users import normalize_email, find_user_by_email
+from backend.platform.identity.users import find_user_by_email, normalize_email
 
 LOGIN_LIFETIME = timedelta(days=7)
 MAX_WRONG_PASSWORDS = 5
@@ -92,6 +92,7 @@ async def log_in_with_password(
     user.failed_login_count = 0
     user.login_locked_until = None
     return await start_login(session, user)
+
 
 async def log_in_with_google(
     session: AsyncSession, google_account_id: str, email: str

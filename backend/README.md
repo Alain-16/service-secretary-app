@@ -13,14 +13,23 @@ The full design is in `../docs/technical-architecture.md`.
 6. `uv run python -m backend.entrypoints.worker` starts the worker, in a second
    terminal. It delivers events between the parts of the app.
 
+## Check your work
+
+Run these before every commit. PostgreSQL must be running.
+
+- `uv run pytest` runs all tests, in a separate test database. It also checks
+  the architecture's import rules.
+- `uv run ruff check` finds mistakes, and `uv run ruff format` tidies the code.
+
 ## Project structure
 
 | Path                             | Purpose                                      |
 | -------------------------------- | -------------------------------------------- |
 | `src/backend/entrypoints/`       | Starts each process and connects its parts   |
-| `src/backend/platform/`          | What every area needs: settings and database |
+| `src/backend/platform/`          | What every area needs: settings, database and logs |
 | `src/backend/platform/identity/` | Users and login                              |
 | `src/backend/platform/events/` | Events: how modules tell each other what happened |
 | `migrations/`                    | Changes to the database structure, in order  |
+| `tests/` | Tests. `conftest.py` prepares the test database |
 
 Code flows one way: `entrypoints` uses `platform`, never the other way round.

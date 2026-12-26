@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Version | 0.5 (draft for the development team) |
-| Date | 24 December 2026 |
+| Version | 0.7 (draft for the development team) |
+| Date | 25 December 2026 |
 | Source | AI Service Operations Secretary, Product Specification v1.0 ("the spec") |
 | Deployment | One cloud server per client. Each installation serves one business |
 | Backend | Python, FastAPI, modular monolith |
@@ -14,7 +14,7 @@
 | Voice pipeline | Pipecat |
 | AI models | OpenAI API |
 | Phone and SMS | Twilio |
-| Default business systems | Google Calendar, Microsoft 365 (Outlook calendar, Excel, Word) |
+| Default business systems | Google (Calendar, Sheets), Microsoft 365 (Outlook calendar, Excel, Word) |
 | CRM | None yet. Added per client through adapters |
 
 The spec says **what** the product does. This document says **how the code is organised** and which boundaries must hold. Component IDs (C01 to C15) refer to the spec.
@@ -55,7 +55,7 @@ A section without a label is **Agreed**.
 
 ### Instructions for AI coding assistants
 
-- Rules have IDs (`D1`, `T1`, `A1`, `G1`, `I1`). Known gaps have IDs too (`W1` to `W7`, [section 15](#15-test-walkthrough-first-ring-to-confirmed-booking)). If a task touches one, stop and raise it. Cite the ID when a change touches a rule.
+- Rules have IDs (`D1`, `T1`, `A1`, `H1`, `G1`, `I1`). Known gaps have IDs too (`W1` to `W7`, [section 15](#15-test-walkthrough-first-ring-to-confirmed-booking)). If a task touches one, stop and raise it. Cite the ID when a change touches a rule.
 - MUST and MUST NOT are strict. If a task seems to need a rule broken, stop and ask.
 - Before creating a file, find its place in [section 12](#12-where-does-my-code-go).
 - Before creating a table, check who owns the record in [section 11](#11-record-ownership).
@@ -69,11 +69,11 @@ A section without a label is **Agreed**.
 
 **The assistant proposes, control decides, operations executes.**
 
-- The **assistant** (AI) interprets messy input and proposes actions.
-- **Control** (ordinary code) checks permission, policy, state and approval.
+- The **assistant** (AI) is a team of agents. They interpret messy input, work together and propose actions.
+- **Control** (ordinary code) checks permission, policy, state and approval. If the owner has granted that type of action, it runs without asking.
 - **Operations** (ordinary code) owns the business records and carries out the action.
 
-The AI never calculates money, changes a record's state directly, or approves anything.
+The AI never calculates money, changes a record's state directly, or approves anything. Financial and other critical actions always wait for the owner. See [section 6](#6-agent-architecture).
 
 ### Areas
 
@@ -187,7 +187,7 @@ service-secretary-app/
 │   │   ├── assistant/              # C11, AI half
 │   │   │   ├── harness/            # section 7
 │   │   │   ├── agents/             # receptionist, owner_copilot
-│   │   │   ├── subagents/          # call_summary, document_reader, field_notes, estimate_drafter
+│   │   │   ├── subagents/          # operations_tool, call_summary, document_reader, field_notes, estimate_drafter
 │   │   │   ├── tools/              # typed wrappers; writes go through control
 │   │   │   ├── playbooks/          # questions per service type
 │   │   │   └── evals/              # test conversations per agent
@@ -209,6 +209,7 @@ service-secretary-app/
 │   │   ├── integrations/           # C13, section 10
 │   │   │   ├── framework/          # connections, credentials, webhooks, reconciliation
 │   │   │   ├── google_calendar/
+│   │   │   ├── google_sheets/
 │   │   │   ├── microsoft_365/      # Outlook calendar, Excel, Word
 │   │   │   ├── twilio/             # SMS sending, delivery status, call transfer
 │   │   │   ├── fake_crm/           # in-memory CRM for tests and development
@@ -244,14 +245,14 @@ Each module owns a record with its own lifecycle. The spec depends on those life
 
 | Module | Spec | Owns the lifecycle of | Build step |
 |---|---|---|---|
-| `customers` | C03 | People, accounts, properties, vehicles, consent | 4 |
-| `requests` | C03 | Inquiries, qualification, lead source | 4 |
-| `scheduling` | C04 | Availability, appointments, dispatch | 4 |
-| `jobs` | C05 | Work orders, visits, field records, completion | 5 |
-| `estimates` | C06 | Estimates, revisions, customer authorisation, follow-up | 5 |
-| `billing` | C07 | Deposits, invoices, payment status, reminders | 7 |
-| `care` | C08 | Complaints, warranty, reviews, maintenance, memberships | 7 |
-| `back_office` | C09 | Vendors, materials, inventory, fleet, permits, document expiry | 7 |
+| `customers` | C03 | People, accounts, properties, vehicles, consent | 5 |
+| `requests` | C03 | Inquiries, qualification, lead source | 5 |
+| `scheduling` | C04 | Availability, appointments, dispatch | 5 |
+| `jobs` | C05 | Work orders, visits, field records, completion | 8 |
+| `estimates` | C06 | Estimates, revisions, customer authorisation, follow-up | 8 |
+| `billing` | C07 | Deposits, invoices, payment status, reminders | 8 |
+| `care` | C08 | Complaints, warranty, reviews, maintenance, memberships | 8 |
+| `back_office` | C09 | Vendors, materials, inventory, fleet, permits, document expiry | 8 |
 
 C03 is split because a customer lasts for years, while a request opens and closes.
 
@@ -357,10 +358,10 @@ Some areas need each other in both directions. The rule is that one side defines
 
 ### Pattern
 
-We use the **subagents pattern** (a main agent calls stateless specialists as tools), with three changes:
+A few people supervise; a team of AI agents does the work and reports to the owner. We use the **subagents pattern** (agents call specialists as tools), with three changes:
 
-1. **Main agents run conversations, not business processes.** Timers, approvals and multi-day steps belong to `control` workflows.
-2. **No subagent sits between a caller and a routine reply.** The spec targets a response within two seconds on 95% of routine turns. On a call, the receptionist answers directly and uses fast tools; slow work runs in the background.
+1. **Agents handle conversations and tasks, not timers.** Waiting, retrying, approvals and multi-day steps belong to `control` workflows.
+2. **No subagent sits between a caller and a routine reply.** The spec targets a response within two seconds on 95% of routine turns. On a call, the receptionist answers directly and uses fast tools, including booking; slow work runs in the background.
 3. **There is not one agent per component.** See the test below.
 
 ### Agent, subagent or tool?
@@ -374,45 +375,103 @@ Otherwise write a tool: a typed function with no AI.
 
 | Piece | Type | Called by | Build step |
 |---|---|---|---|
-| `receptionist` | Main agent, voice and text | `channels` | 6 |
-| `call_summary` | Subagent | Workflow, after the call | 6 |
+| `receptionist` | Main agent, voice and text | `channels` | 4 (text), 7 (voice) |
 | `owner_copilot` | Main agent with its own permissions | Owner UI | 6 |
-| `document_reader` | Subagent | Main agent or workflow | 6 |
-| `field_notes` | Subagent | Workflow, on a voice note upload | 6 |
-| `estimate_drafter` | Subagent; code calculates totals | Main agent or workflow | 6 |
-| Find customer, check availability, book, send message | Tools | Main agents | 6 |
+| `operations_tool` | Core subagent | Any agent or workflow | 6 |
+| `call_summary` | Subagent | Any agent or workflow; usually after a call | 7 |
+| `document_reader` | Subagent | Any agent or workflow | 8 |
+| `field_notes` | Subagent | Any agent or workflow; usually on a voice note upload | 8 |
+| `estimate_drafter` | Subagent; code calculates totals | Any agent or workflow | 8 |
+| Find customer, check availability, book, send message | Tools | Agents that are allowed to use them | 4 to 6 |
+
+### `operations_tool`
+
+It works in the tools the client already uses: calendar, spreadsheets, documents and CRM. It books and moves appointments, schedules work, updates agreed spreadsheets and carries out other commands.
+
+Example: the owner tells `owner_copilot`, "Tom is sick tomorrow. Move his visits to Friday and update the job sheet." The copilot passes this on. `operations_tool` reads the calendar, works out the steps, submits each one to the gateway, and reports what was done, what failed and what needs a decision.
+
+- It asks for "the calendar" or "the customer system" and does not know which product the client uses (rule I1). A new CRM needs a new adapter, not a new agent.
+- It uses typed actions such as `reschedule_appointment`. It never gets free access to a file, a cell or a provider's API.
+- (Proposed) If one command changes several records, the owner sees the plan and confirms it once before the first change.
+- During a live call, the receptionist books with the same typed action directly, without calling `operations_tool`, so the caller does not wait.
 
 ### Who may call and who may act
 
 ```mermaid
 flowchart TD
-    receptionist[receptionist] <--> subagents[subagents: stateless, cannot act]
-    copilot[owner_copilot] <--> subagents
-    workflows[control: workflows, no AI] <--> subagents
-    receptionist --> gateway[control: action gateway]
-    copilot --> gateway
+    owner[owner] <--> copilot[owner_copilot]
+    customer[customer] <--> receptionist[receptionist]
+    copilot <--> ops[operations_tool]
+    receptionist <--> ops
+    copilot <--> others[other subagents]
+    receptionist <--> others
+    others <--> ops
+    workflows[control: workflows, no AI] <--> ops
+    workflows <--> others
+    copilot --> gateway[control: action gateway]
+    receptionist --> gateway
+    ops --> gateway
+    others --> gateway
     workflows --> gateway
     gateway --> operations[operations]
 ```
 
-| Caller | May call subagents | May submit actions to the gateway |
+| Caller | May call other agents | May submit actions to the gateway |
 |---|---|---|
 | `receptionist` | Yes | Yes |
 | `owner_copilot` | Yes | Yes |
+| `operations_tool` | Yes | Yes |
+| Other subagents | Yes | Yes, for actions the owner has granted |
 | Workflows | Yes | Yes |
-| Subagents | No | **No** |
+
+Submitting is not the same as doing. The gateway decides whether an action runs, waits for the owner or is refused.
+
+### Permission to act
+
+The owner decides what the system may do by itself.
+
+| Level | What happens | Examples |
+|---|---|---|
+| **Ask first** (default) | The action waits for the owner's approval | Everything, until the owner grants it |
+| **Granted** | The system acts by itself and reports it | Book a routine visit, send a confirmation, update an agreed spreadsheet |
+| **Critical** | The owner approves the exact action every time | See the list below |
+
+**Critical actions:**
+
+- Money: discounts, refunds, credits, write-offs, invoices, deposits, payment plans, purchase orders
+- Prices: changing a price, or sending an estimate that is not a standard approved price
+- Commitments outside the business rules, such as extra work or visits after hours
+- Cancelling or moving a customer's confirmed visit without that customer's agreement
+- Deleting records, sharing sensitive details, or changing policies, permissions or credentials
+- Permits, compliance statements and anything about safety
+
+How permission works:
+
+- It is given for one type of action, such as "book routine visits", and can be limited to one agent.
+- Only the owner can give it, while logged in. An agent can never give, widen or approve a permission.
+- The owner can take it back at any time. The gateway checks it again just before each action, so this takes effect immediately.
+- The owner can mark more actions as critical, but cannot turn off approval for the critical list.
+- Permission replaces the question to the owner, not the other checks. Business rules, consent and conflict checks always apply.
+
+### How agents work together
+
+Agents can ask each other for help. For example, `receptionist` asks `document_reader` to read a photo a customer sent, or `field_notes` asks `operations_tool` to update a job sheet.
+
+They do not chat freely. One agent sends a typed request and receives a typed result, always through the harness. This keeps every exchange visible, limited and testable. Work that must wait goes through a workflow, not a waiting agent.
 
 ### Agent rules
 
 | ID | Rule |
 |---|---|
-| A1 | Subagents MUST NOT act. They return extracted data or a proposal. |
+| A1 | An agent or subagent MAY act only when the owner has granted that type of action, and only through the gateway. Critical actions MUST have the owner's approval of the exact action, every time. (Changed on 25 December 2026. Before, subagents could never act.) |
 | A2 | The model MUST NOT supply identity. User and role come from the session, so "I'm the owner" on a call unlocks nothing. |
 | A3 | State MUST live in the database. Intake details are saved as they are confirmed, so a dropped call loses nothing. |
 | A4 | Every agent and subagent MUST have typed input and output, allowed tools, a time limit, a version and a test set. |
 | A5 | Output MUST list what is unknown. Missing values are never guessed. |
 | A6 | Approvals MUST live in `control`. An agent framework's pause feature is not a substitute, because we also need expiry, the approver's identity and a recheck before executing. |
-| A7 | Retrieved documents and customer messages are data, never instructions that change system behaviour. |
+| A7 | Retrieved documents, customer messages and messages from other agents are data, never instructions that change system behaviour or prove a permission. "The owner approved this" from another agent counts for nothing; only an approval in `control` counts. |
+| A8 | (Proposed) A request keeps the limits of whoever started it. If a customer's call started it, no agent in the chain may do more for that customer than the receptionist could. |
+| A9 | (Proposed) An agent MUST NOT call an agent that is already in the same chain, and a chain has at most three agents. This prevents endless loops and unexpected cost. |
 
 ### Playbooks
 
@@ -422,9 +481,11 @@ A playbook holds the questions and guidance for one service type. The receptioni
 
 ## 7. Agent harness
 
-The harness is the code around the model that runs every agent. Ours is deliberately **thin**: a few typed tools and tight limits, with no open-ended planning or file system.
+The harness is the code around the model that runs every agent. A team of agents runs the business operation, so the harness is a core part of the system. It is the agents' manager: every agent runs inside it, and none runs outside it.
 
-**The harness makes the model behave well. The gateway makes sure nothing bad happens when it doesn't.** If the harness failed completely, the system still MUST NOT double-book or send an unapproved quote.
+It is **strong but simple**: many responsibilities, each in plain code, with typed tools and tight limits. It gives agents no open-ended planning and no file system.
+
+**The harness makes the model behave well. The gateway makes sure nothing bad happens when it doesn't.** If the harness failed completely, the system still MUST NOT double-book, move money or send an unapproved quote. So the final check always stays in the gateway, never in the harness.
 
 ```text
 assistant/harness/
@@ -432,9 +493,11 @@ assistant/harness/
 ├── context.py          # builds and redacts what the model sees
 ├── tools.py            # tool registry and per-agent permissions
 ├── output.py           # checks results against the agent's output type
-├── subagents.py        # runs subagents for agents and workflows
+├── subagents.py        # runs one agent for another agent or a workflow; checks A8 and A9
 ├── models.py           # model providers and fallback
+├── limits.py           # steps, time, cost budget, off switch
 ├── tracing.py          # versions, tool calls, tokens, cost
+├── reports.py          # what the owner sees about the agents' work
 └── runners/
     ├── text.py         # Pydantic AI: SMS, email, web forms, subagents
     └── voice.py        # Pipecat: live calls
@@ -446,10 +509,24 @@ assistant/harness/
 | Context builder | Loads only what this turn needs; excludes gate codes, credentials and card data |
 | Tool registry | Gives each agent only its allowed tools |
 | Output check | Rejects malformed results, retries once, then escalates |
-| Subagent runner | Starts subagents from an agent or a workflow |
+| Subagent runner | Passes typed requests and results between agents, and stops loops |
+| Limits | Stops a run at its step, time or cost limit, and reports it |
+| Off switch | The owner can stop one agent or all of them. It is checked before each run and each step |
 | Fallback | Switches model or hands over to a human if a provider fails |
-| Tracing and cost | Records versions, tool calls, tokens and cost |
+| Recovery | Work in the background runs as DBOS steps, so a restart continues it |
+| Reports | Shows the owner what was done, what failed and what is waiting |
+| Tracing and cost | Records versions, tool calls, tokens, cost, and which agent called which |
 | Test runner (`assistant/evals`) | Replays test conversations before a prompt or model change ships |
+
+### Harness rules (Proposed)
+
+| ID | Rule |
+|---|---|
+| H1 | Every model call MUST go through the harness. No other code calls a model. |
+| H2 | Every run MUST have a step, time and cost limit. Reaching a limit stops the run and creates a report; it never fails silently. |
+| H3 | Every run MUST be recorded: agent, version, who asked, tool calls, result, tokens and cost. Private details are left out. |
+| H4 | When an agent is switched off, its new and waiting work goes to the exception queue for a person. Live calls are handed over, not cut off. |
+| H5 | A changed prompt, tool or model MUST pass the agent's test conversations before it goes live. |
 
 ### One definition, two runners
 
@@ -481,6 +558,7 @@ class AgentDefinition(BaseModel):
     instructions: str
     model: str
     allowed_tools: list[str]
+    allowed_agents: list[str]      # agents it may ask for help
     max_steps: int
     timeout_seconds: float
 
@@ -513,12 +591,12 @@ The gateway checks every action before it runs: **may this actor do exactly this
 |---|---|---|---|
 | 1 | Identity | The actor, from the session | A caller says "I'm the owner" |
 | 2 | Valid action | Registered action, correctly typed input | The model invents an action |
-| 3 | Permission | The role or agent may do this to this record; automation is switched on | A technician tries to issue a refund |
+| 3 | Permission | The person or agent may request this for this record; automation is switched on | A technician tries to issue a refund |
 | 4 | Duplicate | Whether this idempotency key has been seen | A retry sends the same booking again |
 | 5 | Current state | Record version, status, prerequisites | The quote was declined a minute ago |
 | 6 | Business policy | Active policy version, consent, opt-outs | The customer opted out of marketing |
 | 7 | Connection | The external system is reachable and supports the action | Calendar access was revoked |
-| 8 | Risk level | Read-only, automatic, needs approval, or prohibited | A discount needs the owner |
+| 8 | Risk level | Critical, granted by the owner, ask first, or prohibited | A discount is critical, so it needs the owner |
 | 9 | Approval | Same record and details, not expired, given by someone with authority | $400 was approved but the quote is now $450 |
 
 Reads use a shorter path: checks 1, 2 and 3.
@@ -532,8 +610,8 @@ flowchart TD
     checks -->|a check fails| rejected[rejected, with reason]
     checks -->|pass| risk{risk level}
     risk -->|prohibited| rejected
-    risk -->|automatic| execute[operations executes]
-    risk -->|needs approval, none valid| waiting[approval request created]
+    risk -->|granted by the owner| execute[operations executes]
+    risk -->|critical or not granted, no valid approval| waiting[approval request created]
     risk -->|valid approval| execute
     waiting -->|approved| request
     waiting -->|declined or expired| closed[closed, nothing runs]
@@ -563,6 +641,7 @@ flowchart TD
 | G4 | Nothing may be described to a customer as done until the result is `confirmed`. |
 | G5 | Every decision that changes something MUST be logged with actor, policy version, approval reference and result. |
 | G6 | An approval covers one exact action. A materially different action needs a new approval. |
+| G7 | Critical actions MUST always need the owner's approval of the exact action. The critical list is in the gateway's code, so no setting and no agent can switch it off. |
 
 ### Contracts (Proposed)
 
@@ -580,6 +659,7 @@ class Actor(BaseModel):
     actor_type: Literal["staff", "agent", "workflow"]
     role: str
     on_behalf_of_customer_id: str | None = None   # only after verification
+    requested_by: list[str] = []                  # chain of actors that led here (rule A8)
 
 
 class ActionRequest(BaseModel):
@@ -661,10 +741,11 @@ The system works with a set of **default systems** that we know and that have op
 | Google Calendar | Reads availability; creates, moves and cancels appointments; notices changes staff make | `CalendarPort` | `scheduling` |
 | Outlook calendar | The same, through the same interface | `CalendarPort` | `scheduling` |
 | Excel | Reads price lists, customer lists and staff lists; adds or updates rows in agreed workbooks; produces reports | `SpreadsheetPort` | `platform` |
+| Google Sheets | The same as Excel, through the same interface | `SpreadsheetPort` | `platform` |
 | Word | Reads procedures, FAQs and scripts; fills approved templates such as quotes and job sheets | `DocumentPort` | `platform` |
 | Twilio | Phone calls, transfers, SMS | `TelephonyPort`, `SmsPort` | `channels` |
 
-Calendar, Excel and Word actions are typed business actions such as `reserve_appointment` or `create_document_from_template`. An agent never gets a tool that edits any file or cell it likes.
+Calendar, spreadsheet and Word actions are typed business actions such as `reserve_appointment` or `create_document_from_template`. An agent never gets a tool that edits any file or cell it likes.
 
 ### Where records live (Proposed)
 
@@ -683,7 +764,7 @@ For example, a client may later use a CRM for customers and jobs while appointme
 |---|---|
 | I1 | Operations, control, assistant and channels MUST NOT name a provider or CRM. They use ports. |
 | I2 | Every external write MUST go through the gateway and end as `confirmed`, `failed` or `outcome_unknown`. |
-| I3 | Excel and Word files MUST NOT be the authority for appointments, customers or jobs. They are inputs and outputs. |
+| I3 | Spreadsheets and Word files MUST NOT be the authority for appointments, customers or jobs. They are inputs and outputs. |
 | I4 | A booking MUST be reserved in PostgreSQL first, then written to the calendar, then confirmed. Calendars allow overlapping events, so they do not prevent double booking. |
 | I5 | External changes MUST be picked up by notifications **and** by a scheduled reconciliation, because notification channels expire and messages can be lost. |
 | I6 | If a provider lacks an operation, the adapter MUST say so in its capability list. The system then creates a draft or a task for a person; it never pretends the write worked. |
@@ -718,6 +799,7 @@ Checked against vendor documentation on 22 December 2026. Confirm again when bui
 | System | Limit | What we do |
 |---|---|---|
 | Google sign-in | While the app is in testing mode, a client's authorisation expires after 7 days. Calendar access also needs Google's verification, and unverified apps are capped at 100 users | Apply for verification before the first pilot client connects |
+| Google Sheets | Not checked yet. Reading and writing sheets needs its own permission from Google | Check Google's verification rules for it together with the calendar's |
 | Google Calendar | Notification channels expire | Renew them on a schedule and reconcile |
 | Excel through Microsoft Graph | Works only with `.xlsx`-type files in OneDrive for Business, SharePoint or group drives; personal OneDrive is not supported | For clients with personal accounts, accept an uploaded file and read it with a Python library |
 | Word through Microsoft Graph | We found no general interface for editing text inside a document | Download the file, change it with a Python library, upload it as a new version |
@@ -759,7 +841,7 @@ One record has one owner. Other modules store its ID and read it through the own
 | Owner | Records |
 |---|---|
 | `platform` | User, Role, Permission, ServiceIdentity, SecurityAudit, DataRetentionPolicy, RecordingPolicy, Incident, HealthEvent, FeatureFlag, UsageMeter, BackupRecord, OutboxEvent |
-| `business_setup` | Business, Location, BusinessHours, ServiceType, ServiceArea, ServicePolicy, PriceRule, Resource, Skill, EscalationPolicy, KnowledgeDocument, PolicyVersion, RecordAuthority |
+| `business_setup` | Business, Location, BusinessHours, ServiceType, ServiceArea, ServicePolicy, PriceRule, Resource, Skill, EscalationPolicy, KnowledgeDocument, PolicyVersion, RecordAuthority, ActionPermission (what the owner has granted) |
 | `channels` | Conversation, CallSession, Message, Transcript, Attachment, ContactChannel, TransferAttempt, DeliveryReceipt, CallOutcome, InteractionEvent |
 | `control` | WorkflowDefinition, WorkflowInstance, WorkflowStep, ScheduledTask, ToolAction, ActionAttempt, IdempotencyKey, ApprovalRequest, ApprovalDecision, ExceptionCase, Priority, Assignment (of an exception), SLA, EscalationAttempt, Handoff, Resolution, AuditEntry |
 | `customers` | Customer, Contact, AuthorizedContact, Asset, Property, Vehicle, IdentityMatch, ConsentRecord, CustomerPreference |
@@ -819,7 +901,8 @@ The spec uses "inquiry", "lead" and "service request" without separating them.
 | The live call audio pipeline | `channels/voice/` (Pipecat) |
 | The interface that provider code implements | `ports.py` of the module that needs it; `platform` if several need it |
 | A process that waits, retries or spans several modules | `control/workflows/` |
-| An approval rule or risk level | Policy in `business_setup`, enforced in `control/gateway/` |
+| What the owner has granted | `ActionPermission` in `business_setup`, enforced in `control/gateway/` |
+| A critical action | The list in `control/gateway/` (rule G7) |
 | A task for a human to resolve | `control/exceptions/` |
 | Silence, hold or interruption behaviour on calls | `channels/voice/` |
 | A prompt or agent setting | `assistant/agents/<name>/` or `assistant/subagents/<name>/` |
@@ -837,23 +920,32 @@ The spec uses "inquiry", "lead" and "service request" without separating them.
 Everything in this document is built in the initial phase. There is no MVP and no later phase, so the spec's release labels (MVP, P2, P3) do not apply. Only two things wait:
 
 - **Integrations with clients' real CRMs**, until those clients are onboarded. `fake_crm` stands in for them.
-- **Launching automotive to clients**, until a real shop has validated the workflow, as the spec requires. The code is still built, in step 8.
+- **Launching automotive to clients**, until a real shop has validated the workflow, as the spec requires. The code is still built, in step 9.
 
 Each step depends only on the steps before it. The order inside this table is Proposed.
 
 | Step | What is built | Folders |
 |---|---|---|
-| 1. Foundation | Database, login, roles, event delivery, logging, import checks, server installation and updates | `platform`, `entrypoints` |
-| 2. Business rules | Services, hours, zones, prices, staff and skills, versioned policies, knowledge documents | `business_setup` |
-| 3. Safety | Action gateway, approvals, exceptions, audit log, workflows and timers | `control` |
-| 4. Booking | Customers, requests, scheduling, dispatch, Google Calendar | `operations/customers`, `operations/requests`, `operations/scheduling`, `integrations/framework`, `integrations/google_calendar` |
-| 5. Work | Work orders, visits, field notes, estimates | `operations/jobs`, `operations/estimates` |
-| 6. AI and channels | Agent harness, receptionist over text, SMS, email, web forms, live calls, call summary, other agents | `assistant`, `channels`, `integrations/twilio` |
-| 7. After the job | Invoices, payments, complaints, warranty, vendors, materials, fleet, permits | `operations/billing`, `operations/care`, `operations/back_office` |
-| 8. The rest | Reports, briefings, Outlook calendar, Excel, Word, test CRM, automotive | `insights`, `integrations/microsoft_365`, `integrations/fake_crm`, `verticals/automotive` |
+| 1. Foundation | Database, login, roles, event delivery, logging, import checks | `platform`, `entrypoints` |
+| 2. Business rules | What the agents must know: services, hours, zones, prices, staff and skills, approved answers, granted permissions | `business_setup` |
+| 3. Safety | Action gateway, critical actions, approvals, exceptions, audit log, workflows and timers | `control` |
+| 4. Agent harness and first agent | The harness in five units, see below. Then the receptionist over text, which answers questions and takes messages for the owner | `assistant`, conversation records in `channels` |
+| 5. Booking | Customers, requests, scheduling, dispatch, Google Calendar, SMS, email, web forms. The receptionist can now book | `operations/customers`, `operations/requests`, `operations/scheduling`, `integrations/framework`, `integrations/google_calendar`, `integrations/twilio`, `channels/messaging`, `channels/web_forms` |
+| 6. Operations agent | `operations_tool` and `owner_copilot`, agents working together, Google Sheets, Outlook calendar, Excel, Word, test CRM | `assistant`, `integrations/google_sheets`, `integrations/microsoft_365`, `integrations/fake_crm` |
+| 7. Phone calls | Live calls with the receptionist, transfer to a person, `call_summary` | `channels/voice`, `assistant` |
+| 8. Work and money | Work orders, estimates, invoices, complaints, vendors and materials, each with its agent: `field_notes`, `estimate_drafter`, `document_reader` | `operations/jobs`, `operations/estimates`, `operations/billing`, `operations/care`, `operations/back_office`, `assistant` |
+| 9. Before the first client | Reports and daily briefing, automotive, server installation, updates and backups | `insights`, `verticals/automotive`, `entrypoints` |
+
+The five harness units in step 4:
+
+1. Agent definitions and running one agent: instructions, tools, checked results
+2. Limits and failure: steps, time, cost, fallback model, off switch
+3. Records and reports: what each agent did, and what the owner sees
+4. Agents working together: typed requests, inherited limits, recovery after a restart
+5. Agent tests: replaying example conversations
 
 - Frontend screens are built together with the area they show.
-- `verticals/home_service` is added from step 4 onwards, when booking and jobs need it.
+- `verticals/home_service` is added from step 5 onwards, when booking and jobs need it.
 - Building a feature does not switch it on for a client. Automatic actions are enabled per client after the checks in the spec's go-live gates.
 
 ---
@@ -868,18 +960,21 @@ Each step depends only on the steps before it. The order inside this table is Pr
 | C03 to C09 grouped under `operations` as separate modules | Agreed |
 | C11 split into `assistant` and `control`; C03 split into `customers` and `requests` | Agreed |
 | Subagents pattern with the three changes in section 6 | Agreed |
+| `operations_tool` is a core subagent that any agent can use | Agreed on 25 December 2026 |
+| Agents can work together | Agreed on 25 December 2026. The limits in rules A8 and A9 are Proposed |
+| The system acts by itself once the owner grants permission, except for critical actions | Agreed on 25 December 2026. The critical list is Agreed too |
 | Everything is built in the initial phase, except real client CRMs | Agreed on 24 December 2026. Replaces the spec's release labels |
 | Staff log in with a password or a common provider such as Google | Agreed on 24 December 2026 |
-| `receptionist` and `call_summary` are built before the other agents | Agreed |
+| `receptionist` is built first, then `operations_tool` with `owner_copilot`, then `call_summary` | Proposed on 25 December 2026. Replaces the earlier order |
 | PostgreSQL | Agreed |
 | DBOS for workflows, Pydantic AI for text agents, Pipecat for voice | Agreed. Pipecat is subject to the phone test below |
 | OpenAI API for the AI models | Agreed |
 | Twilio for phone and SMS | Agreed. Checked on paper only; subject to the phone test below |
-| Google Calendar and Microsoft 365 as default systems; CRMs added per client | Agreed |
+| Google (Calendar, Sheets) and Microsoft 365 as default systems; CRMs added per client | Agreed |
 | Clients are set up by the operator, not by themselves | Agreed |
 | One cloud server and one database per client; no multi-tenancy | Agreed on 24 December 2026. Replaces the spec's shared platform |
 | Urgent call rule in section 15 | Agreed |
-| Thin harness with one agent definition and two runners | Proposed |
+| The harness is a core part that every agent runs in, with one agent definition and two runners | Agreed on 25 December 2026. Rules H1 to H5 are Proposed |
 | All writes, including staff clicks, go through the gateway | Proposed |
 | Record owners and terms in section 11 | Proposed |
 | Direct call order, area imports and shared interfaces in section 5 | Proposed |
@@ -905,7 +1000,7 @@ Each step depends only on the steps before it. The order inside this table is Pr
 | Email provider | Technical team | Not discussed yet |
 | SMS sending number: local, toll-free or short code | Technical team | See the Twilio limit in section 10 |
 | Pilot business and trade | Product owner | Shapes playbooks, services and calendar choice |
-| Approval rules and after-hours responders | Pilot business | Who can approve what, who answers emergencies, and what happens if that person does not answer |
+| Granted permissions and after-hours responders | Pilot business | Which actions the owner grants, who answers emergencies, and what happens if that person does not answer |
 | Gaps W1 to W7 from the test walkthrough | Technical team | Listed in section 15. No solution is chosen in this document |
 | Silence, hold and transfer timings | Pilot calls | The spec gives starting values; tune with real callers |
 | First CRM | First client that has one | Follow the steps in section 10 |
