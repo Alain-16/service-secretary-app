@@ -459,6 +459,10 @@ Who approves an action that waits:
 
 - The owner, always.
 - An administrator, if the owner chose that person as the one the system reports to. Other administrators can see the list but not decide.
+- One administrator at most is chosen. Losing the role or leaving ends it, and only an owner can choose them again.
+- Only an owner can manage the chosen administrator's account. Otherwise a colleague could create a new password link and approve their own requests.
+- When the owner or the chosen administrator does a critical action themselves, that click is the approval.
+- If the person who asked has left, the request can only be declined.
 - Giving and taking back permissions stays with the owner alone.
 - A request expires after 24 hours, or earlier if the visit would already have started. Silence never approves. An expired request goes to the exceptions list.
 - Permission replaces the question to the owner, not the other checks. Business rules, consent and conflict checks always apply.
@@ -684,9 +688,36 @@ flowchart TD
 | A check fails, or the action is prohibited | `rejected` with a reason | The agent asks for what is missing or offers a callback |
 | Approval needed | `needs_approval` | Wait; silence never approves |
 | Approved | Resubmitted | **All checks run again** |
+| Declined, or nobody answered in time | `declined` or `expired` | Nothing runs. The agent offers something else |
 | Executed and acknowledged | `confirmed` | Publish the event |
 | Executed and refused | `failed` | Retry safely or offer alternatives |
 | No clear answer, such as a timeout | `outcome_unknown` | Reconcile first; never retry blindly |
+
+### Exceptions
+
+An exception is one problem that the system cannot solve itself. It is opened in the same commit as the problem, so none gets lost, and an action has one at most.
+
+| Kind | When | What the person does |
+|---|---|---|
+| `outcome_unknown` (urgent) | No clear answer, or the system stopped while the action was running | Checks the calendar or other tool, then says if it was done. The action becomes `confirmed` or `failed`, so agents read the truth |
+| `approval_expired` | Nobody decided in time | Contacts the customer if needed |
+| `never_started` | The system stopped before the action began | Asks for it again if still needed |
+
+- An action that is still open after 10 minutes counts as stuck. Work that finishes later than that cannot be saved any more.
+- The responsible person is whoever took the exception. If nobody did, or that person left, it is the person the system reports to: the chosen administrator, or else the owner.
+- Owners and administrators can take and close exceptions. Closing always needs a note.
+- Later steps add their own kinds, such as a customer who asks for a call back.
+
+### Timers and workflows
+
+| Timer | When | What it does |
+|---|---|---|
+| `check-for-problems` | Every 5 minutes | Closes expired and stuck actions, and opens an exception for each |
+| `delete-old-runs` | Every night | Deletes DBOS's records of runs that finished more than 30 days ago. DBOS does not do this without its Conductor add-on |
+
+- DBOS keeps its tables in our own database, in a separate schema named `dbos`. Alembic does not manage them.
+- The workflow version is fixed in `control/workflows/engine.py`. Otherwise DBOS makes a new version after every code change and never continues the work that was waiting. Because it is fixed, changed steps need DBOS patching (rule T6).
+- A step can run twice after a crash, so it must be safe to repeat. Actions on customers, bookings and money are, because the gateway accepts each key once.
 
 ### Gateway rules
 
@@ -734,7 +765,8 @@ class ActionRequest(BaseModel):
 class ActionResult(BaseModel):
     action_id: str
     status: Literal[
-        "confirmed", "failed", "outcome_unknown", "needs_approval", "rejected"
+        "confirmed", "failed", "outcome_unknown", "needs_approval", "rejected",
+        "declined", "expired"
     ]
     replayed: bool = False                        # True when the key was already seen
     record_ref: str | None = None

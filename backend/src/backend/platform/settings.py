@@ -16,3 +16,5 @@ class Settings(BaseSettings):
     # Google login is optional. Without these two values it stays switched off.
     google_client_id: str | None = None
     google_client_secret: SecretStr | None = None
+
+    text_model: str = "gpt-6.2-sol"

@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, func
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.platform.database import Base
@@ -32,7 +32,20 @@ class User(Base):
 
     # A rule that PostgreSQL checks on every save: the email must be lowercase.
     # Without it, Ana@shop.ca and ana@shop.ca could become two accounts.
-    __table_args__ = (CheckConstraint("email = lower(email)", name="email_lowercase"),)
+    __table_args__ = (
+        CheckConstraint("email = lower(email)", name="email_lowercase"),
+        # Only an active administrator can be the approver, and only one person.
+        CheckConstraint(
+            "NOT is_approver OR (role = 'administrator' AND is_active)",
+            name="approver_is_administrator",
+        ),
+        Index(
+            "one_approver",
+            "is_approver",
+            unique=True,
+            postgresql_where=text("is_approver"),
+        ),
+    )
 
     # Mapped[...] tells Python the type of the value, and SQLAlchemy uses it to
     # choose the column type. A UUID is a long random ID. Unlike 1, 2, 3, nobody
@@ -63,6 +76,9 @@ class User(Base):
     # user, so the history of what they did stays complete.
     is_active: Mapped[bool] = mapped_column(default=True)
 
+    # The one administrator that the owner chose to approve waiting actions.
+    is_approver: Mapped[bool] = mapped_column(default=False, server_default="false")
+
     # timezone=True stores an exact moment, not just a clock reading.
     # server_default=func.now() lets PostgreSQL fill in the time by itself.
     created_at: Mapped[datetime] = mapped_column(
@@ -74,6 +90,11 @@ class User(Base):
     failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0")
     login_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     google_account_id: Mapped[str | None] = mapped_column(unique=True)
+
+    @property
+    def may_approve(self) -> bool:
+        """May this person decide about actions that wait for approval?"""
+        return self.role is Role.OWNER or self.is_approver
 
 
 class UserLogin(Base):

@@ -12,7 +12,9 @@ from backend.platform.identity.models import Role, User
 from backend.platform.identity.password_links import create_password_link
 from backend.platform.identity.staff import (
     change_staff_member,
+    check_may_change,
     check_may_manage,
+    choose_approver,
     list_staff,
 )
 from backend.platform.identity.users import create_user
@@ -56,12 +58,18 @@ class ChangeRequest(BaseModel):
     is_active: bool | None = None
 
 
+class ApproverRequest(BaseModel):
+    # Required, so nobody removes the approver by forgetting it. null means none.
+    user_id: UUID | None
+
+
 class StaffResponse(BaseModel):
     id: UUID
     email: str
     full_name: str
     role: Role
     is_active: bool
+    is_approver: bool
 
 
 class PasswordLinkResponse(BaseModel):
@@ -89,6 +97,17 @@ async def invite(
     return PasswordLinkResponse(user_id=user.id, password_link=link)
 
 
+@router.put("/approver", status_code=status.HTTP_204_NO_CONTENT)
+async def change_approver(
+    details: ApproverRequest, manager: Manager, session: DatabaseSession
+) -> None:
+    """Choose the administrator who may approve waiting actions."""
+    chosen = None
+    if details.user_id is not None:
+        chosen = await get_staff_member(details.user_id, session)
+    await choose_approver(session, manager, chosen)
+
+
 @router.patch("/{user_id}", response_model=StaffResponse)
 async def change(
     details: ChangeRequest,
@@ -110,7 +129,7 @@ async def renew_password_link(
     session: DatabaseSession,
 ) -> PasswordLinkResponse:
     """For an expired invitation or a forgotten password."""
-    check_may_manage(manager, staff_member.role)
+    check_may_change(manager, staff_member)
     link = await create_password_link(
         session, staff_member, request.app.state.settings.public_url
     )
