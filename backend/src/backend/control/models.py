@@ -1,11 +1,21 @@
-"""Database tables: every action, its approval, and what needs a person."""
+"""Database tables: every action and agent run, and what needs a person."""
 
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Numeric,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -25,6 +35,10 @@ class ActionRecord(Base):
 
     staff_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
     agent: Mapped[str | None]
+    # The agents that asked this agent for help, the first one first.
+    asked_by: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'")
+    )
     action: Mapped[str]
     target_id: Mapped[UUID | None]
     expected_version: Mapped[int | None]
@@ -96,6 +110,18 @@ class ExceptionKind(StrEnum):
     OUTCOME_UNKNOWN = "outcome_unknown"  # perhaps done, perhaps not
     APPROVAL_EXPIRED = "approval_expired"  # nobody decided in time
     NEVER_STARTED = "never_started"  # the system stopped before it began
+    AGENT_FAILED = "agent_failed"  # an agent could not finish its work
+
+
+class FailureKind(StrEnum):
+    """Why an agent could not finish."""
+
+    SWITCHED_OFF = "switched_off"  # a person stopped this agent
+    LIMIT_REACHED = "limit_reached"  # too many steps, too slow or too expensive
+    MODEL_UNAVAILABLE = "model_unavailable"  # OpenAI did not answer, twice
+    BAD_ANSWER = "bad_answer"  # the model kept making mistakes
+    BROKEN = "broken"  # a mistake in our own code, or in a tool
+    INTERRUPTED = "interrupted"  # the system stopped in the middle of it
 
 
 class Resolution(StrEnum):
@@ -114,11 +140,38 @@ class ExceptionCase(Base):
             " AND (resolution IS NULL) = (note IS NULL)",
             name="complete_closing",
         ),
+        # A case is about one action, or about one problem of one agent.
+        CheckConstraint(
+            "(action_id IS NULL) = (kind = 'agent_failed')"
+            " AND (action_id IS NULL) = (agent IS NOT NULL)"
+            " AND (action_id IS NULL) = (failure IS NOT NULL)",
+            name="one_subject",
+        ),
+        # While a case is open, the same problem of the same agent joins it.
+        Index(
+            "one_open_case",
+            "agent",
+            "failure",
+            unique=True,
+            postgresql_where=text("resolution IS NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     # unique: one problem never appears twice in the list.
-    action_id: Mapped[UUID] = mapped_column(ForeignKey("actions.id"), unique=True)
+    action_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("actions.id"), unique=True
+    )
+    # Only for agent_failed. The runs point to this case.
+    agent: Mapped[str | None]
+    failure: Mapped[FailureKind | None] = mapped_column(
+        Enum(
+            FailureKind,
+            native_enum=False,
+            length=50,
+            values_callable=lambda kinds: [kind.value for kind in kinds],
+        )
+    )
     kind: Mapped[ExceptionKind] = mapped_column(
         Enum(
             ExceptionKind,
@@ -148,5 +201,105 @@ class ExceptionCase(Base):
     closed_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    action: Mapped[ActionRecord] = relationship(lazy="selectin")
+    action: Mapped[ActionRecord | None] = relationship(lazy="selectin")
     taker: Mapped[User | None] = relationship(lazy="selectin", foreign_keys=[taken_by])
+
+
+class AgentStop(Base):
+    """A person switched off one agent, or all of them. Rows are never deleted."""
+
+    __tablename__ = "agent_stops"
+    __table_args__ = (
+        CheckConstraint(
+            "(restarted_by IS NULL) = (restarted_at IS NULL)", name="complete_restart"
+        ),
+        # One active stop for each agent. PostgreSQL normally sees two empty values
+        # as different, but here an empty agent means "all", so they are the same.
+        Index(
+            "one_active_stop",
+            "agent",
+            unique=True,
+            postgresql_where=text("restarted_at IS NULL"),
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    agent: Mapped[str | None]  # empty means every agent
+    note: Mapped[str]
+    stopped_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    stopped_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # Empty while it is stopped.
+    restarted_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
+    restarted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    FINISHED = "finished"
+    FAILED = "failed"
+    RESTARTED = "restarted"  # interrupted, and then done again in a new run
+
+
+class AgentRun(Base):
+    """One time that an agent worked. It never contains customers' details."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "(status = 'running') = (finished_at IS NULL)"
+            " AND (status = 'failed') = (failure IS NOT NULL)"
+            " AND (status = 'failed') = (case_id IS NOT NULL)",
+            name="complete_result",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    agent: Mapped[str]
+    version: Mapped[str]
+    # The call, click or event that started it. Its actions have the same one.
+    correlation_id: Mapped[UUID]
+    # The run of the agent that asked for this. Empty if no agent did.
+    parent_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("agent_runs.id"), index=True
+    )
+    # One piece of work. It stays the same if the work is done again after a crash.
+    work_id: Mapped[str] = mapped_column(index=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    # If it is still running after this, the system stopped in the middle of it.
+    must_end_by: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    status: Mapped[RunStatus] = mapped_column(
+        Enum(
+            RunStatus,
+            native_enum=False,
+            length=30,
+            values_callable=lambda values: [value.value for value in values],
+        ),
+        default=RunStatus.RUNNING,
+    )
+    failure: Mapped[FailureKind | None] = mapped_column(
+        Enum(
+            FailureKind,
+            native_enum=False,
+            length=50,
+            values_callable=lambda kinds: [kind.value for kind in kinds],
+        )
+    )
+    case_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("exception_cases.id"), index=True
+    )
+
+    models: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    steps: Mapped[int] = mapped_column(default=0)
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    # The highest possible cost, until we know the real one.
+    dollars: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    # For each call: the tool's name, how it ended, and how long it took.
+    tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)

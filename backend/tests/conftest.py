@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
+from pydantic_ai import models
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -20,7 +21,18 @@ from backend.platform.settings import Settings
 TEST_DATABASE = "secretary_test"
 PASSWORD = "correct horse battery"
 
+# A test may never use a real model: that costs money, and the answer changes.
+models.ALLOW_MODEL_REQUESTS = False
+
 Login = Callable[..., Awaitable[AsyncClient]]
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--real-models",
+        action="store_true",
+        help="Try the agents' examples with OpenAI. This costs money.",
+    )
 
 
 @pytest.fixture

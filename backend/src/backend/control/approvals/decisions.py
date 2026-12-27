@@ -114,7 +114,8 @@ def save_answer(
 async def find_actor(session: AsyncSession, record: ActionRecord) -> Actor:
     """Return who asked for it, with the role that this person has today."""
     if record.agent is not None:
-        return AgentActor(AgentName(record.agent))
+        asked_by = tuple(AgentName(agent) for agent in record.asked_by)
+        return AgentActor(AgentName(record.agent), asked_by)
     staff_member = await session.get_one(User, record.staff_id)
     if not staff_member.is_active:
         raise ConflictError("The person who asked for this has left. Decline it.")

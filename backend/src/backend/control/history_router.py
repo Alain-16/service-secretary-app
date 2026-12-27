@@ -46,6 +46,7 @@ class ActionResponse(BaseModel):
     id: UUID
     staff_id: UUID | None
     agent: str | None
+    asked_by: list[str]  # the agents that asked this agent for help
     action: str
     target_id: UUID | None
     input: dict[str, Any]

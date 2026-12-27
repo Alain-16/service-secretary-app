@@ -23,6 +23,7 @@ from backend.control.gateway.requests import (
     AgentActor,
 )
 from backend.control.models import ApprovalAnswer, ApprovalRequest
+from backend.control.off_switch import is_agent_stopped
 from backend.platform.errors import ConflictError
 from backend.platform.identity.models import Role
 
@@ -98,10 +99,19 @@ async def check_who_decides(
         return Decision(ActionStatus.RUNNING, context=context)
 
     if isinstance(actor, AgentActor):
-        permission = await find_permission(session, request.action, actor.agent)
-        if permission.level is PermissionLevel.GRANTED:
+        if await is_agent_stopped(session, *actor.chain):
+            return reject("This agent is switched off.", context)
+        # Every agent in the chain needs the permission (rule A8). Otherwise an
+        # agent could do more by asking a colleague than it may do itself.
+        permissions = [
+            await find_permission(session, request.action, agent)
+            for agent in actor.chain
+        ]
+        if all(p.level is PermissionLevel.GRANTED for p in permissions):
             return Decision(
-                ActionStatus.RUNNING, context=context, grant_id=permission.grant_id
+                ActionStatus.RUNNING,
+                context=context,
+                grant_id=permissions[-1].grant_id,
             )
     # Staff do their own work without asking, except for critical actions. When
     # someone who may approve clicks, that click is the approval.
@@ -125,7 +135,7 @@ async def check_who_decides(
 
 def may_ask(actor: Actor, definition: ActionDefinition) -> bool:
     if isinstance(actor, AgentActor):
-        return actor.agent in definition.agents
+        return all(agent in definition.agents for agent in actor.chain)
     return actor.role in definition.roles
 
 

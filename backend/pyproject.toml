@@ -16,6 +16,7 @@ dependencies = [
     "httpx2>=2.18.2",
     "itsdangerous>=2.2.0",
     "psycopg[binary]>=3.3.11",
+    "pydantic-ai-slim[openai]>=2.84.0",
     "pydantic-settings>=2.16.4",
     "sqlalchemy[asyncio]>=2.1.10",
 ]

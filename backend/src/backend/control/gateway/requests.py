@@ -21,7 +21,14 @@ class StaffActor:
 
 @dataclass(frozen=True)
 class AgentActor:
+    """An agent, and the agents that asked for its help, the first one first."""
+
     agent: AgentName
+    asked_by: tuple[AgentName, ...] = ()
+
+    @property
+    def chain(self) -> tuple[AgentName, ...]:
+        return (*self.asked_by, self.agent)
 
 
 Actor = StaffActor | AgentActor

@@ -7,15 +7,22 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.business_setup.contract import AgentName
 from backend.control.exceptions.cases import (
     close_case,
+    count_failed_runs,
     find_active_taker,
     list_closed,
     list_open,
     take,
 )
 from backend.control.history_router import ActionResponse, check_may_read_history
-from backend.control.models import ExceptionCase, ExceptionKind, Resolution
+from backend.control.models import (
+    ExceptionCase,
+    ExceptionKind,
+    FailureKind,
+    Resolution,
+)
 from backend.platform.database import DatabaseSession
 from backend.platform.identity.login_cookie import CurrentUser
 from backend.platform.identity.staff import find_responsible_person
@@ -42,6 +49,30 @@ EXPLANATIONS = {
     ),
 }
 
+FAILURE_EXPLANATIONS = {
+    FailureKind.SWITCHED_OFF: (
+        "Someone asked this agent for work while it was switched off. Do the work"
+        " yourself, or restart the agent."
+    ),
+    FailureKind.LIMIT_REACHED: (
+        "The agent needed too many steps, too much time or too much money for one"
+        " task, so we stopped it. If this happens often, contact support."
+    ),
+    FailureKind.MODEL_UNAVAILABLE: (
+        "The company that runs the AI model did not answer. This often solves"
+        " itself. If not, check the account and its payment."
+    ),
+    FailureKind.BAD_ANSWER: (
+        "The AI model gave an answer that we could not use, twice. If this happens"
+        " often, contact support."
+    ),
+    FailureKind.BROKEN: ("Something in the system itself is broken. Contact support."),
+    FailureKind.INTERRUPTED: (
+        "The system stopped while the agent was working. Check in the history of"
+        " actions what was already done."
+    ),
+}
+
 
 async def check_case_exists(case_id: UUID, session: DatabaseSession) -> UUID:
     """Return the ID from the address, or answer 404."""
@@ -62,7 +93,12 @@ class OpenException(BaseModel):
     responsible_id: UUID | None
     is_taken: bool
     created_at: datetime
-    action: ActionResponse
+    # The subject: one action, or one problem of an agent.
+    action: ActionResponse | None
+    agent: AgentName | None
+    failure: FailureKind | None
+    failed_runs: int
+    last_failed_at: datetime | None
 
 
 class ClosedException(BaseModel):
@@ -75,7 +111,9 @@ class ClosedException(BaseModel):
     created_at: datetime
     closed_by: UUID
     closed_at: datetime
-    action: ActionResponse
+    action: ActionResponse | None
+    agent: AgentName | None
+    failure: FailureKind | None
 
 
 class CloseRequest(BaseModel):
@@ -93,23 +131,37 @@ async def show_open(session: DatabaseSession) -> list[OpenException]:
     """Show everything that needs a person now, the most urgent first."""
     cases = await list_open(session)
     contact = await find_responsible_person(session)
+    failed_runs = await count_failed_runs(session, cases)
     answer = []
     for case in cases:
         taker = find_active_taker(case)
         responsible = taker or contact
+        failed = failed_runs.get(case.id)
         answer.append(
             OpenException(
                 id=case.id,
                 kind=case.kind,
                 is_urgent=case.kind is ExceptionKind.OUTCOME_UNKNOWN,
-                explanation=EXPLANATIONS[case.kind],
+                explanation=explain(case),
                 responsible_id=responsible.id if responsible else None,
                 is_taken=taker is not None,
                 created_at=case.created_at,
-                action=ActionResponse.model_validate(case.action),
+                action=(
+                    ActionResponse.model_validate(case.action) if case.action else None
+                ),
+                agent=case.agent,
+                failure=case.failure,
+                failed_runs=failed.count if failed else 0,
+                last_failed_at=failed.last_at if failed else None,
             )
         )
     return answer
+
+
+def explain(case: ExceptionCase) -> str:
+    if case.failure is not None:
+        return FAILURE_EXPLANATIONS[case.failure]
+    return EXPLANATIONS[case.kind]
 
 
 @router.get("/closed", response_model=list[ClosedException])

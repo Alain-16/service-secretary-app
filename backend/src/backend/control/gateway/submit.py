@@ -144,6 +144,7 @@ def describe_request(actor: Actor, request: ActionRequest) -> dict[str, object]:
         **request.model_dump(),
         "staff_id": actor.user_id if is_staff else None,
         "agent": None if is_staff else actor.agent.value,
+        "asked_by": [] if is_staff else [agent.value for agent in actor.asked_by],
     }
 
 

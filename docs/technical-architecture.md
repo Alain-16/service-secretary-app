@@ -190,7 +190,7 @@ service-secretary-app/
 │   │   │   ├── subagents/          # operations_tool, call_summary, document_reader, field_notes, estimate_drafter
 │   │   │   ├── tools/              # typed wrappers; writes go through control
 │   │   │   ├── playbooks/          # questions per service type
-│   │   │   └── evals/              # test conversations per agent
+│   │   │   └── evals/              # examples per agent, and which agents passed them
 │   │   ├── control/                # C11 engine half + C12
 │   │   │   ├── gateway/            # section 8
 │   │   │   ├── workflows/
@@ -554,9 +554,7 @@ assistant/harness/
 ├── output.py           # checks results against the agent's output type
 ├── subagents.py        # runs one agent for another agent or a workflow; checks A8 and A9
 ├── models.py           # model providers and fallback
-├── limits.py           # steps, time, cost budget, off switch
-├── tracing.py          # versions, tool calls, tokens, cost
-├── reports.py          # what the owner sees about the agents' work
+├── failures.py         # the error that says why an agent could not finish
 └── runners/
     ├── text.py         # Pydantic AI: SMS, email, web forms, subagents
     └── voice.py        # Pipecat: live calls
@@ -570,7 +568,7 @@ assistant/harness/
 | Output check | Rejects malformed results, retries once, then escalates |
 | Subagent runner | Passes typed requests and results between agents, and stops loops |
 | Limits | Stops a run at its step, time or cost limit, and reports it |
-| Off switch | The owner can stop one agent or all of them. It is checked before each run and each step |
+| Off switch | A person can stop one agent or all of them. The harness checks it before each step, and the gateway checks it before each action |
 | Fallback | Switches model or hands over to a human if a provider fails |
 | Recovery | Work in the background runs as DBOS steps, so a restart continues it |
 | Reports | Shows the owner what was done, what failed and what is waiting |
@@ -586,6 +584,66 @@ assistant/harness/
 | H3 | Every run MUST be recorded: agent, version, who asked, tool calls, result, tokens and cost. Private details are left out. |
 | H4 | When an agent is switched off, its new and waiting work goes to the exception queue for a person. Live calls are handed over, not cut off. |
 | H5 | A changed prompt, tool or model MUST pass the agent's test conversations before it goes live. |
+
+### Limits and failure
+
+| Limit for one run | Normal value |
+|---|---|
+| Steps (questions to the model) | 10 |
+| Time for one answer | 30 seconds |
+| Time for the whole run | 2 minutes |
+| Cost | 0.10 US dollars |
+
+- An agent that needs more gets its own limits in its definition.
+- A model without a known price is stopped, because its cost cannot be limited.
+- If the normal model does not answer, the backup model gives that answer. Both are from OpenAI, so this does not help when all of OpenAI is down.
+- Every failed run ends with one kind: `switched_off`, `limit_reached`, `model_unavailable`, `bad_answer`, `broken` or `interrupted`.
+- There is no limit for all agents together, by the owner's decision of 26 December 2026. The report shows the cost, and OpenAI's website can set a monthly limit.
+- Owners and administrators can stop agents. Only an owner or the chosen approver can restart them.
+- An action that a person already approved still runs when the agent is stopped.
+- The off switch is in `control/off_switch.py`, so it still works at the gateway if the harness has a mistake.
+
+### Records and reports
+
+The records are in `control/runs/`, not in the harness. The exceptions list and the owner's screens need them, and `control` may not import from `assistant`. The harness saves them through `control/contract.py`, and the voice runner will do the same.
+
+- A run is saved before it starts, so a crash cannot hide it. An agent that cannot be recorded does not start.
+- A record has the agent, version, models, steps, tokens, cost, the names and results of its tool calls, and how it ended. It never has the message, the answer or a tool's input. `correlation_id` connects it to the call or click, and to its actions.
+- Until the real cost is known, a run counts with its highest possible cost. The same is true if it was interrupted or the price is unknown.
+- A failure opens an exception in the same commit. The same problem of the same agent joins the open exception, so 200 failures in one outage are one line with "200 runs".
+- The timer closes runs that were interrupted, 5 minutes after their time limit.
+- `GET /agents/runs` shows single runs. `GET /agents/report` shows runs, failures, cost and actions for each agent.
+- `parent_id` shows which agent asked for a run. The `correlation_id` shows which call or click started it all.
+
+### Agents that ask each other
+
+`harness/subagents.py` makes a tool from an agent: `tool_to_ask(DOCUMENT_READER, "when to ask")`. Another agent gets it like any other tool.
+
+- An agent that can be asked has an `input_type`. A request with wrong details never starts it.
+- **Rule A8 is enforced in the gateway.** `AgentActor` contains the whole chain. An action runs by itself only if every agent in the chain may ask for it and has the owner's permission. Otherwise it is rejected or waits for approval. If one of them is switched off, it is rejected.
+- **Rule A9 is enforced in the harness.** No agent appears twice in a chain, and a chain has at most three agents.
+- A helper gets at most the time and money that the asking agent has left, minus 15 seconds, so the asking agent can still answer. Its cost counts for the asking agent too. Helpers of one agent work one at a time.
+- If a helper fails, the asking agent hears that and continues. The exception names the helper.
+- Limits of customers and staff in a chain are added when those exist: customers in step 5, `owner_copilot` in step 6.
+
+**Recovery.** Work in the background is a workflow that calls the step `ask_agent` in `control/workflows/agent_step.py`. DBOS saves the answer, so a finished agent is not asked again after a crash. An agent that was busy starts again with the same `work_id`, and its first run becomes `restarted`, without an exception. A tool that acts MUST put `work_id` in the key of its request, so nothing is done twice. DBOS keeps the request and the answer, which can contain customers' details, until `delete-old-runs` removes them after 30 days.
+
+### Agent tests
+
+Normal tests use a pretend model, so they only check our own code. Whether an agent does good work depends on the real model. For that, each agent has **examples** in `assistant/evals/`: a message, what each tool answers, and what must come out.
+
+| File | Job |
+|---|---|
+| `examples.py` | What an example is |
+| `suites.py` | The list of agents, with their examples |
+| `replay.py` | Plays an example and lists the problems |
+| `passed.py`, `passed.json` | Which agents passed, with which models |
+
+- `uv run pytest tests/test_examples.py --real-models` plays each example three times with the normal model and three times with the backup, because a model does not always give the same answer. One bad answer is a failure. This costs money, so a normal test run skips it.
+- **The real tools never run.** Every tool, also one that asks another agent, is replaced by a pretend one. Using a tool that the example does not mention is a problem.
+- An agent that passed gets a fingerprint in `passed.json`, which is in Git. It covers the instructions, common rules, tools, answer, limits, version and examples. If one changes, a free test fails until the examples passed again. That is how rule H5 is checked, before the code goes live.
+- Rule H5 is not checked on the client's server. So `TEXT_MODEL` and `BACKUP_MODEL` there MUST be models that passed.
+- An example is one message or one request. Conversations of several messages are added with the receptionist, because the harness cannot continue a conversation yet.
 
 ### One definition, two runners
 
@@ -695,13 +753,14 @@ flowchart TD
 
 ### Exceptions
 
-An exception is one problem that the system cannot solve itself. It is opened in the same commit as the problem, so none gets lost, and an action has one at most.
+An exception is one problem that the system cannot solve itself. It is opened in the same commit as the problem, so none gets lost. An action has one at most, and so does each open problem of an agent.
 
 | Kind | When | What the person does |
 |---|---|---|
 | `outcome_unknown` (urgent) | No clear answer, or the system stopped while the action was running | Checks the calendar or other tool, then says if it was done. The action becomes `confirmed` or `failed`, so agents read the truth |
 | `approval_expired` | Nobody decided in time | Contacts the customer if needed |
 | `never_started` | The system stopped before the action began | Asks for it again if still needed |
+| `agent_failed` | An agent could not finish. One exception for each agent and kind of failure, with the number of runs | Depends on the kind; the list explains it |
 
 - An action that is still open after 10 minutes counts as stuck. Work that finishes later than that cannot be saved any more.
 - The responsible person is whoever took the exception. If nobody did, or that person left, it is the person the system reports to: the chosen administrator, or else the owner.
@@ -712,7 +771,7 @@ An exception is one problem that the system cannot solve itself. It is opened in
 
 | Timer | When | What it does |
 |---|---|---|
-| `check-for-problems` | Every 5 minutes | Closes expired and stuck actions, and opens an exception for each |
+| `check-for-problems` | Every 5 minutes | Closes expired and stuck actions and interrupted agent runs, and opens an exception |
 | `delete-old-runs` | Every night | Deletes DBOS's records of runs that finished more than 30 days ago. DBOS does not do this without its Conductor add-on |
 
 - DBOS keeps its tables in our own database, in a separate schema named `dbos`. Alembic does not manage them.
@@ -932,7 +991,7 @@ One record has one owner. Other modules store its ID and read it through the own
 | `platform` | User, Role, Permission, ServiceIdentity, SecurityAudit, DataRetentionPolicy, RecordingPolicy, Incident, HealthEvent, FeatureFlag, UsageMeter, BackupRecord, OutboxEvent |
 | `business_setup` | PolicyVersion, which holds the complete rulebook (Business, Location, BusinessHours, ServiceType, ServiceArea, PriceRule, approved answers); ServicePolicy, Resource, Skill, EscalationPolicy, KnowledgeDocument, RecordAuthority, ActionPermission (what the owner has granted) |
 | `channels` | Conversation, CallSession, Message, Transcript, Attachment, ContactChannel, TransferAttempt, DeliveryReceipt, CallOutcome, InteractionEvent |
-| `control` | WorkflowDefinition, WorkflowInstance, WorkflowStep, ScheduledTask, ToolAction, ActionAttempt, IdempotencyKey, ApprovalRequest, ApprovalDecision, ExceptionCase, Priority, Assignment (of an exception), SLA, EscalationAttempt, Handoff, Resolution, AuditEntry |
+| `control` | WorkflowDefinition, WorkflowInstance, WorkflowStep, ScheduledTask, ToolAction, ActionAttempt, AgentRun, AgentStop, IdempotencyKey, ApprovalRequest, ApprovalDecision, ExceptionCase, Priority, Assignment (of an exception), SLA, EscalationAttempt, Handoff, Resolution, AuditEntry |
 | `customers` | Customer, Contact, AuthorizedContact, Asset, Property, Vehicle, IdentityMatch, ConsentRecord, CustomerPreference |
 | `requests` | Inquiry, ServiceRequest, LeadSource, QualificationDecision |
 | `scheduling` | Appointment, AvailabilitySlot, ResourceReservation, ScheduleVersion, Assignment (of a technician), DispatchEvent, RouteEstimate, ETAUpdate, WaitlistEntry |

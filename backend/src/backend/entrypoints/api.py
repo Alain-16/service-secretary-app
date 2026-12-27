@@ -13,6 +13,8 @@ from backend.business_setup.router import router as rulebook_router
 from backend.control.approvals.router import router as approvals_router
 from backend.control.exceptions.router import router as exceptions_router
 from backend.control.history_router import router as history_router
+from backend.control.off_switch_router import router as off_switch_router
+from backend.control.runs.router import router as runs_router
 from backend.entrypoints.request_log import RequestLog
 from backend.platform.database import (
     create_database_engine,
@@ -53,6 +55,8 @@ app.include_router(permissions_router)
 app.include_router(history_router)
 app.include_router(approvals_router)
 app.include_router(exceptions_router)
+app.include_router(off_switch_router)
+app.include_router(runs_router)
 
 # Remembers, for 10 minutes, which Google login someone started.
 app.add_middleware(

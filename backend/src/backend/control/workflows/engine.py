@@ -1,12 +1,20 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from typing import Any
 
 from dbos import DBOS, DBOSConfig, ScheduleInput
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.business_setup.contract import AgentName
+from backend.control.runs.records import AgentAnswer
+
 SessionFactory = async_sessionmaker[AsyncSession]
+
+# Runs an agent. It receives the agent's name, the request and the work_id. This
+# area may not import the agents, so the worker process gives us this function.
+AgentWorker = Callable[[AgentName, dict[str, Any], str], Awaitable[AgentAnswer]]
 
 # Do not change this. DBOS only continues unfinished work that has the same
 # version. Without a fixed one, it makes up a new version after every code
@@ -16,6 +24,7 @@ WORKFLOW_VERSION = "1"
 SECONDS_TO_FINISH = 20
 
 _session_factory: SessionFactory | None = None
+_agent_worker: AgentWorker | None = None
 
 
 def open_session() -> AsyncSession:
@@ -24,15 +33,23 @@ def open_session() -> AsyncSession:
     return _session_factory()
 
 
+def get_agent_worker() -> AgentWorker:
+    if _agent_worker is None:
+        raise RuntimeError("This process cannot run agents")
+    return _agent_worker
+
+
 @asynccontextmanager
 async def run_workflow_engine(
     database_url: str,
     session_factory: SessionFactory,
     schedules: Sequence[ScheduleInput],
+    agent_worker: AgentWorker | None = None,
 ) -> AsyncIterator[None]:
 
-    global _session_factory
+    global _session_factory, _agent_worker
     _session_factory = session_factory
+    _agent_worker = agent_worker
 
     config: DBOSConfig = {
         "name": "service-secretary",
@@ -51,6 +68,7 @@ async def run_workflow_engine(
             DBOS.destroy, workflow_completion_timeout_sec=SECONDS_TO_FINISH
         )
         _session_factory = None
+        _agent_worker = None
 
 
 async def remove_old_schedules(schedules: Sequence[ScheduleInput]) -> None:

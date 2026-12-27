@@ -1,4 +1,4 @@
-"""Finds the actions that got stuck, and gives them to a person."""
+"""Finds the actions and runs that got stuck, and gives them to a person."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -13,6 +13,7 @@ from backend.control.models import (
     ExceptionCase,
     ExceptionKind,
 )
+from backend.control.runs.records import close_interrupted
 
 # Much longer than any action may take (see timeout_seconds in definitions.py).
 # So after this time, the system must have stopped in the middle of it.
@@ -23,6 +24,7 @@ async def find_new_problems(session: AsyncSession) -> None:
     """Close what is stuck and open an exception for each, in one commit."""
     await close_expired(session)
     await close_stuck(session)
+    await close_interrupted(session)
     await session.commit()
 
 

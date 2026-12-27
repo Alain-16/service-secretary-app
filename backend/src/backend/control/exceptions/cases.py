@@ -1,6 +1,8 @@
 """What a person does with an exception: look, take it, and close it."""
 
 import logging
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -8,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.control.exceptions.finding import find_new_problems
 from backend.control.gateway.requests import ActionStatus
-from backend.control.models import ExceptionCase, ExceptionKind, Resolution
+from backend.control.models import AgentRun, ExceptionCase, ExceptionKind, Resolution
 from backend.platform.errors import ConflictError
 from backend.platform.identity.models import Role, User
 from backend.platform.identity.staff import MANAGER_ROLES
@@ -43,6 +45,24 @@ async def list_closed(session: AsyncSession) -> list[ExceptionCase]:
             .limit(CLOSED_CASES_SHOWN)
         )
     )
+
+
+@dataclass(frozen=True)
+class FailedRuns:
+    count: int
+    last_at: datetime
+
+
+async def count_failed_runs(
+    session: AsyncSession, cases: list[ExceptionCase]
+) -> dict[UUID, FailedRuns]:
+    """For each case about an agent: how often did it fail, and when last?"""
+    rows = await session.execute(
+        select(AgentRun.case_id, func.count(), func.max(AgentRun.finished_at))
+        .where(AgentRun.case_id.in_([case.id for case in cases]))
+        .group_by(AgentRun.case_id)
+    )
+    return {case_id: FailedRuns(count, last_at) for case_id, count, last_at in rows}
 
 
 def find_active_taker(case: ExceptionCase) -> User | None:
@@ -80,7 +100,7 @@ async def close_case(
             raise ConflictError("Check it first, and then say if it was done.")
         save_real_outcome(case, action_was_done)
     elif action_was_done is not None:
-        raise ConflictError("We already know that this was not done.")
+        raise ConflictError("Only an unknown result needs this answer.")
 
     case.resolution = resolution
     case.note = note

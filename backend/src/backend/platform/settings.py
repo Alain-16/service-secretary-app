@@ -17,4 +17,8 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     google_client_secret: SecretStr | None = None
 
+    # The agents need a key from platform.openai.com. The rest works without it.
+    openai_api_key: SecretStr | None = None
+    # A cheaper or better model is one line in .env: TEXT_MODEL=...
     text_model: str = "gpt-6.2-sol"
+    backup_model: str = "gpt-6.1-terra"
