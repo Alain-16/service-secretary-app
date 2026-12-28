@@ -9,6 +9,7 @@ from uuid import UUID
 import pydantic_ai
 from pydantic_ai import (
     Agent,
+    BinaryContent,
     FallbackExceptionGroup,
     ModelAPIError,
     RunContext,
@@ -29,7 +30,9 @@ from backend.assistant.harness.definition import (
     AgentDefinition,
     AgentTool,
     CurrentRun,
+    Message,
     Output,
+    PdfFile,
     ToolContext,
 )
 from backend.assistant.harness.failures import AgentFailedError, FailureKind
@@ -64,7 +67,7 @@ async def run_agent(
     definition: AgentDefinition[Output],
     model: Model,
     context: ToolContext,
-    message: str,
+    message: Message,
 ) -> Output:
     """Give the agent one message, and return its checked answer.
 
@@ -144,7 +147,7 @@ async def run_steps(
     definition: AgentDefinition[Output],
     model: Model,
     context: ToolContext,
-    message: str,
+    message: Message,
 ) -> Output:
     """The loop: ask the model, run the tool that it wants, and ask again."""
     limits = definition.limits
@@ -159,7 +162,7 @@ async def run_steps(
         retries=SECOND_CHANCES,
     )
     async with agent.iter(
-        message,
+        adapt_message(message),
         deps=context,
         timeout=limits.max_seconds,
         model_settings=ModelSettings(timeout=limits.seconds_per_answer),
@@ -182,6 +185,17 @@ async def run_steps(
             # "finally" also runs after an error, so a failed run has a cost too.
             write_down_usage(run, details)
     return run.result.output
+
+
+def adapt_message(message: Message) -> str | list[str | BinaryContent]:
+    if isinstance(message, str):
+        return message
+    return [
+        BinaryContent(part.content, media_type="application/pdf")
+        if isinstance(part, PdfFile)
+        else part
+        for part in message
+    ]
 
 
 def write_down_usage(run: AgentRun, details: RunDetails) -> None:

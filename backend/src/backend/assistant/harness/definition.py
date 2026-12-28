@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from hashlib import sha256
 from typing import Any, Generic, TypeVar
 from uuid import UUID, uuid4
 
@@ -88,6 +89,23 @@ class AgentTool:
 
 
 @dataclass(frozen=True)
+class PdfFile:
+    """Pages that the model must look at, such as a scan."""
+
+    content: bytes = field(repr=False)
+    # A short code of the content, so a changed file is a different PdfFile.
+    code: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        # The normal way to fill in a field of a frozen class.
+        object.__setattr__(self, "code", sha256(self.content).hexdigest()[:16])
+
+
+# What an agent receives: a text, or a text together with files.
+Message = str | tuple[str | PdfFile, ...]
+
+
+@dataclass(frozen=True)
 class AgentDefinition(Generic[Output]):
     name: AgentName
     version: str
@@ -98,3 +116,6 @@ class AgentDefinition(Generic[Output]):
     # What other agents and workflows must send. Empty for an agent that only
     # talks with people.
     input_type: type[BaseModel] | None = None
+    # Turns a request into a message, if the request alone is not enough. For
+    # example: it contains the ID of a document, and the agent needs the pages.
+    prepare: Callable[[ToolContext, Any], Awaitable[Message]] | None = None

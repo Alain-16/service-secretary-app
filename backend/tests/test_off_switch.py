@@ -15,6 +15,7 @@ from test_gateway import (  # noqa: F401  (pytest finds the fixtures by name)
     submit,
 )
 
+from backend.business_setup.contract import AgentName
 from backend.control.contract import StaffActor
 from backend.control.models import AgentStop
 from backend.platform.identity.models import Role, User
@@ -30,10 +31,10 @@ RECEPTIONIST = {"agent": "receptionist", "note": "It gave wrong prices"}
 
 async def test_the_overview_shows_what_really_runs(ana: AsyncClient) -> None:
     before = (await ana.get("/agents")).json()
-    assert (len(before["running"]), before["stops"]) == (7, [])
+    assert (len(before["running"]), before["stops"]) == (len(AgentName), [])
 
     one = (await ana.post("/agents/stop", json=RECEPTIONIST)).json()
-    assert len(one["running"]) == 6
+    assert len(one["running"]) == len(AgentName) - 1
     assert "receptionist" not in one["running"]
     [stop] = one["stops"]
     assert (stop["note"], stop["stopped_by"]) == (
@@ -45,7 +46,7 @@ async def test_the_overview_shows_what_really_runs(ana: AsyncClient) -> None:
     assert everyone["running"] == []
     # The receptionist was stopped separately, so it stays stopped.
     after = (await ana.post("/agents/restart", json={"agent": None})).json()
-    assert len(after["running"]) == 6
+    assert len(after["running"]) == len(AgentName) - 1
     assert [stop["agent"] for stop in after["stops"]] == ["receptionist"]
 
 

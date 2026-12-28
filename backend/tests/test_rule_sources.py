@@ -59,9 +59,20 @@ def test_the_owner_is_asked_only_about_what_is_missing() -> None:
 
 
 def test_an_empty_rulebook_and_unknown_details_give_questions() -> None:
-    profile = {"name": "New Company", "timezone": "America/Vancouver"}
-    empty = Rulebook.model_validate({"profile": profile})
-    assert [g.where for g in find_gaps(empty)] == ["locations", "zones", "services"]
+    assert [g.where for g in find_gaps(Rulebook())] == [
+        "profile.name",
+        "profile.timezone",
+        "profile.currency",
+        "locations",
+        "zones",
+        "services",
+    ]
+
+    profile = {
+        "name": "New Company",
+        "timezone": "America/Vancouver",
+        "currency": "CAD",
+    }
 
     vague = Rulebook.model_validate(
         {
@@ -136,7 +147,6 @@ async def test_the_owner_settles_a_conflict_and_fills_a_gap(
     operator = await login("bob@example.com", Role.ADMINISTRATOR)
     first = await save(operator, draft)
 
-    assert await publish(owner, first) == 409  # two sources disagree
     assert (await correct(operator, first, FEE, "135.00")).status_code == 403
 
     second = (await correct(owner, first, FEE, "135.00")).json()["number"]
@@ -230,4 +240,20 @@ async def test_a_copy_keeps_its_conflicts(login: Login, draft: dict[str, Any]) -
     owner = await login("ana@example.com")
     first = await save(owner, draft)
     copied = (await owner.post(f"{VERSIONS}/{first}/copy")).json()["number"]
-    assert await publish(owner, copied) == 409
+    assert len((await read(owner, copied))["conflicts"]) == 1
+
+
+async def test_a_rule_in_doubt_never_goes_live(
+    login: Login, draft: dict[str, Any]
+) -> None:
+    owner = await login("ana@example.com")
+    draft["rulebook"]["fees"][0]["amount"] = "120.00"
+    assert await publish(owner, await save(owner, draft)) == 409
+
+    # But if the rule is empty, the others do not have to wait for it.
+    draft["rulebook"]["fees"][0]["amount"] = None
+    number = await save(owner, draft)
+    assert await publish(owner, number) == 204
+    review = await read(owner, number, "/review")
+    assert [c["where"] for c in review["conflicts"]] == [FEE]
+    assert FEE not in [gap["where"] for gap in review["gaps"]]  # not asked twice

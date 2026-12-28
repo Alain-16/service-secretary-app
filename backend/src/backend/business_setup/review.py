@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from backend.business_setup.changes import Change, find_changes
 from backend.business_setup.gaps import Gap, find_gaps
 from backend.business_setup.models import PolicyVersion
+from backend.business_setup.paths import is_inside
 from backend.business_setup.rulebook import Rulebook
 from backend.business_setup.sources import (
     Conflict,
@@ -20,7 +21,8 @@ class ChangeWithSources(Change):
 
 
 class Review(BaseModel):
-    # Publishing is refused until these are settled.
+    # Only the owner can settle these. If the rule already has a value, publishing
+    # is refused until then.
     conflicts: list[Conflict]
     # These do not stop publishing. Agents take a message when they meet one.
     gaps: list[Gap]
@@ -36,7 +38,12 @@ def review_version(published: PolicyVersion | None, version: PolicyVersion) -> R
     notes = read_notes(version)
     return Review(
         conflicts=version.conflicts,
-        gaps=find_gaps(rulebook),
+        # What is already a conflict is not asked a second time.
+        gaps=[
+            gap
+            for gap in find_gaps(rulebook)
+            if not any(is_inside(gap.where, c["where"]) for c in version.conflicts)
+        ],
         changes=[
             ChangeWithSources(
                 **change.model_dump(), sources=find_sources(change.where, notes)

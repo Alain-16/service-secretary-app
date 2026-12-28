@@ -1,6 +1,7 @@
 """Saving, correcting and publishing versions of the rulebook."""
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -8,11 +9,15 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.business_setup.models import PolicyVersion, VersionStatus
-from backend.business_setup.paths import has_place, is_inside, replace_value
+from backend.business_setup.paths import (
+    has_place,
+    is_inside,
+    is_known,
+    replace_value,
+)
 from backend.business_setup.rulebook import Rulebook
 from backend.business_setup.sources import (
     Conflict,
-    ImportedNote,
     PersonNote,
     SourceNote,
 )
@@ -66,7 +71,7 @@ async def save_draft(
     session: AsyncSession,
     author: User,
     rulebook: Rulebook,
-    sources: list[ImportedNote],
+    sources: Sequence[SourceNote],
     conflicts: list[Conflict],
     based_on: int | None,
 ) -> PolicyVersion:
@@ -164,7 +169,9 @@ async def publish(session: AsyncSession, owner: User, draft: PolicyVersion) -> N
     await session.refresh(draft)
     if draft.status is not VersionStatus.DRAFT:
         raise ConflictError("This version was already published.")
-    if draft.conflicts:
+    # An open question is no problem if the rule itself is empty: agents then see
+    # it as unknown. But a value that is in doubt may never go live.
+    if any(is_known(draft.rulebook, c["where"]) for c in draft.conflicts):
         raise ConflictError("Two sources disagree. Choose the right value first.")
     await check_is_current(session, draft.based_on)
 

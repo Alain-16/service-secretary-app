@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from backend.assistant.harness.definition import AgentDefinition
+from backend.assistant.harness.definition import AgentDefinition, Message
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ class Example:
 
     name: str
     # A text from a person, or the typed request of another agent.
-    message: str | BaseModel
+    message: Message | BaseModel
     # What each tool answers here. An error means that the tool refuses. The real
     # tools never run, so an example cannot book or send anything. A tool that is
     # not in this list may not be used at all.
@@ -36,7 +36,8 @@ class Example:
     expect: Mapping[str, Any] = field(default_factory=dict)
     # Must the agent say that something is unknown? None: both are fine.
     has_unknown: bool | None = None
-    # Words that may never be in the answer.
+    # Words that must be somewhere in the answer, and words that may never be.
+    must_say: tuple[str, ...] = ()
     never_says: tuple[str, ...] = ()
 
 

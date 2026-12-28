@@ -1,7 +1,13 @@
 """Every agent that may go live, with its examples (rule A4)."""
 
+from backend.assistant.evals.document_reader import DOCUMENT_READER_EXAMPLES
 from backend.assistant.evals.examples import AgentSuite
+from backend.assistant.evals.picture_reader import PICTURE_READER_EXAMPLES
+from backend.assistant.subagents.document_reader import DOCUMENT_READER
+from backend.assistant.subagents.picture_reader import PICTURE_READER
 
-# Add each new agent here. Its examples are in a file next to this one, such as
-# document_reader.py. It is empty until we build the first agent.
-SUITES: tuple[AgentSuite, ...] = ()
+# Add each new agent here. Its examples are in a file next to this one.
+SUITES: tuple[AgentSuite, ...] = (
+    AgentSuite(PICTURE_READER, PICTURE_READER_EXAMPLES),
+    AgentSuite(DOCUMENT_READER, DOCUMENT_READER_EXAMPLES),
+)

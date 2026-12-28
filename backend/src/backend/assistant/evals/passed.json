@@ -1,1 +1,16 @@
-{}
+{
+  "document_reader": {
+    "fingerprint": "4d30e27bacfe4ee8",
+    "models": [
+      "gpt-6.1-terra",
+      "gpt-6.2-sol"
+    ]
+  },
+  "picture_reader": {
+    "fingerprint": "5c86229dcbd8ee0d",
+    "models": [
+      "gpt-6.1-terra",
+      "gpt-6.2-sol"
+    ]
+  }
+}

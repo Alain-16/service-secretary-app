@@ -3,7 +3,8 @@
     "profile": {
       "name": "Example Plumbing",
       "timezone": "America/Vancouver",
-      "phone": "250-555-0100"
+      "phone": "250-555-0100",
+      "currency": "CAD"
     },
     "locations": [
       {

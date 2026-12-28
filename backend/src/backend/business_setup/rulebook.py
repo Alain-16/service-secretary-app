@@ -35,11 +35,11 @@ class RulebookPart(BaseModel):
 
 
 class Profile(RulebookPart):
-    name: ShortText
-    timezone: ZoneInfo
+    name: ShortText | None = None
+    timezone: ZoneInfo | None = None
     phone: ShortText | None = None
     website: ShortText | None = None
-    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] = "CAD"
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
 
 
 class OpenPeriod(RulebookPart):
@@ -143,7 +143,7 @@ class ApprovedAnswer(RulebookPart):
 class Rulebook(RulebookPart):
     """All the rules of one company."""
 
-    profile: Profile
+    profile: Profile = Profile()
     locations: list[Location] = []
     zones: list[Zone] = []
     services: list[Service] = []

@@ -30,6 +30,16 @@ def has_place(rules: Any, where: str) -> bool:
     return True
 
 
+def is_known(rules: Any, where: str) -> bool:
+    """Does this address exist, and does it have a value?"""
+    for name in where.split("."):
+        rules = name_items(rules)
+        if not isinstance(rules, dict) or rules.get(name) is None:
+            return False
+        rules = rules[name]
+    return True
+
+
 def replace_value(rules: Any, where: str, value: Any) -> Any:
     """Return a copy of the rules with one value changed.
 

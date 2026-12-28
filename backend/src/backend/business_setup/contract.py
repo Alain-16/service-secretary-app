@@ -10,11 +10,21 @@ from backend.business_setup.actions import (
     Action,
     AgentName,
 )
+from backend.business_setup.document_rules import (
+    get_pages,
+    get_picture_pages,
+    give_up,
+    read_with_ocr,
+    save_document_rules,
+    save_pictures,
+)
+from backend.business_setup.documents import read_document
 from backend.business_setup.permissions import (
     Permission,
     PermissionLevel,
     find_permission,
 )
+from backend.business_setup.proof import FoundRules, Page
 from backend.business_setup.rulebook import Rulebook
 from backend.business_setup.versions import find_published_version
 
@@ -24,12 +34,21 @@ __all__ = [
     "GRANTABLE_ACTIONS",
     "Action",
     "AgentName",
+    "FoundRules",
     "LiveRules",
+    "Page",
     "Permission",
     "PermissionLevel",
     "Rulebook",
     "find_permission",
     "get_live_rules",
+    "get_pages",
+    "get_picture_pages",
+    "give_up",
+    "read_document",
+    "read_with_ocr",
+    "save_document_rules",
+    "save_pictures",
 ]
 
 

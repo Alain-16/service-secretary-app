@@ -46,10 +46,14 @@ class ConflictOption(ImportedSource):
 
 
 class Conflict(RulebookPart):
-    """Sources that disagree about one rule. The owner must choose."""
+    """One rule that the owner must settle.
+
+    With two or more options, the sources disagree. With one option, we found a
+    value but could not prove it.
+    """
 
     where: RuleAddress
-    options: Annotated[list[ConflictOption], Field(min_length=2)]
+    options: Annotated[list[ConflictOption], Field(min_length=1)]
 
 
 def find_unknown_places(

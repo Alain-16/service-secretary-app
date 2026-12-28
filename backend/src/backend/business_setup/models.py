@@ -1,11 +1,20 @@
-"""Database tables for the rulebook versions and the owner's permissions."""
+"""Database tables: the rulebook, the documents and the owner's permissions."""
 
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Identity, Index, func, text
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Identity,
+    Index,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -98,3 +107,73 @@ class ActionPermission(Base):
     )
     revoked_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id"))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DocumentStatus(StrEnum):
+    WAITING = "waiting"  # the worker did not read it yet
+    READ = "read"  # we have the text, and the agents are looking for the rules
+    FINISHED = "finished"  # the rules are in a version of the rulebook
+    FAILED = "failed"
+
+
+class Document(Base):
+    """A file from the client, such as a PDF with the business rules."""
+
+    __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint(
+            "(status NOT IN ('read', 'finished') OR pages IS NOT NULL)"
+            " AND (status = 'finished') = (version_number IS NOT NULL)"
+            " AND (status = 'failed') = (problem IS NOT NULL)",
+            name="complete_reading",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    name: Mapped[str]
+    # "deferred" means: load this only when we ask for it. Otherwise a list of
+    # ten documents would load ten complete files.
+    content: Mapped[bytes] = mapped_column(deferred=True)
+
+    status: Mapped[DocumentStatus] = mapped_column(
+        Enum(
+            DocumentStatus,
+            native_enum=False,
+            length=30,
+            values_callable=lambda statuses: [status.value for status in statuses],
+        ),
+        default=DocumentStatus.WAITING,
+    )
+    # The text of each page. pages[0] is page 1. none_as_null: an empty value
+    # is a real NULL, and not the word "null" in JSON.
+    pages: Mapped[list[str] | None] = mapped_column(
+        JSONB(none_as_null=True), deferred=True
+    )
+    # The text of the picture pages, from OCR or an AI model: {"25": "..."}. A page
+    # that is not in here could not be read.
+    pictures: Mapped[dict[str, str]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'"), deferred=True
+    )
+    problem: Mapped[str | None]
+
+    # The rulebook version that was made from it.
+    version_number: Mapped[int | None] = mapped_column(
+        ForeignKey("policy_versions.number")
+    )
+    # What an agent found, but is not in the document as far as our code can see.
+    left_out: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'")
+    )
+
+    uploaded_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def pages_without_text(self) -> list[int]:
+        return [
+            number
+            for number, page in enumerate(self.pages or [], start=1)
+            if not page.strip()
+        ]

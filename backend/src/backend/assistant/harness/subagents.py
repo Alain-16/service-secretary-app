@@ -17,6 +17,7 @@ from backend.assistant.harness.definition import (
     AgentDefinition,
     AgentOutput,
     AgentTool,
+    Message,
     ToolContext,
 )
 from backend.assistant.harness.failures import AgentFailedError
@@ -85,12 +86,13 @@ async def ask_helper(
         work_id=context.work_id,
         parent=asking,
     )
+    message = await write_message(helper, helper_context, request)
     try:
         return await run_agent(
             replace(helper, limits=limits),
             asking.model,
             helper_context,
-            write_request(request),
+            message,
         )
     except AgentFailedError as error:
         # The helper's own exception already tells a person about it.
@@ -114,11 +116,20 @@ async def work_for_workflow(
         raise ValueError(f"{name} has no input_type, so nobody can ask it")
     checked = definition.input_type.model_validate(request)
     context = ToolContext(name, session_factory, work_id=work_id)
+    message = await write_message(definition, context, checked)
     try:
-        output = await run_agent(definition, model, context, write_request(checked))
+        output = await run_agent(definition, model, context, message)
     except AgentFailedError as error:
         return AgentAnswer(failure=error.kind)
     return AgentAnswer(output=output.model_dump(mode="json"))
+
+
+async def write_message(
+    definition: AgentDefinition, context: ToolContext, request: BaseModel
+) -> Message:
+    if definition.prepare is not None:
+        return await definition.prepare(context, request)
+    return write_request(request)
 
 
 def write_request(request: BaseModel) -> str:

@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
+from backend.business_setup.documents_router import router as documents_router
 from backend.business_setup.permissions_router import router as permissions_router
 from backend.business_setup.router import router as rulebook_router
 from backend.control.approvals.router import router as approvals_router
@@ -51,6 +52,7 @@ app.include_router(login_router)
 app.include_router(google_router)
 app.include_router(staff_router)
 app.include_router(rulebook_router)
+app.include_router(documents_router)
 app.include_router(permissions_router)
 app.include_router(history_router)
 app.include_router(approvals_router)

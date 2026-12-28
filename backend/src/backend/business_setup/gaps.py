@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from backend.business_setup.rulebook import Location, Rulebook, WeekHours
+from backend.business_setup.rulebook import Location, Profile, Rulebook, WeekHours
 
 
 class Gap(BaseModel):
@@ -13,7 +13,7 @@ class Gap(BaseModel):
 
 
 def find_gaps(rulebook: Rulebook) -> list[Gap]:
-    gaps = []
+    gaps = find_profile_gaps(rulebook.profile)
     if not rulebook.locations:
         gaps.append(Gap(where="locations", question="Where is your company located?"))
     if not rulebook.zones:
@@ -47,6 +47,19 @@ def find_gaps(rulebook: Rulebook) -> list[Gap]:
             question = f"When do you charge this fee: {fee.name}?"
             gaps.append(Gap(where=f"{place}.when_it_applies", question=question))
     return gaps
+
+
+def find_profile_gaps(profile: Profile) -> list[Gap]:
+    questions = {
+        "name": "What is the name of your company?",
+        "timezone": "In which time zone do you work?",
+        "currency": "In which currency are your prices?",
+    }
+    return [
+        Gap(where=f"profile.{name}", question=question)
+        for name, question in questions.items()
+        if getattr(profile, name) is None
+    ]
 
 
 def find_location_gaps(location: Location) -> list[Gap]:

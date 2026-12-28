@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import BaseModel
@@ -99,6 +100,11 @@ def find_problems(example: Example, replay: Replay) -> list[str]:
 
     text = str(replay.answer).casefold()
     problems += [
+        f'it did not say "{words}"'
+        for words in example.must_say
+        if words.casefold() not in text
+    ]
+    problems += [
         f'it said "{words}"' for words in example.never_says if words.casefold() in text
     ]
     return problems
@@ -126,8 +132,16 @@ def find_differences(expected: Any, actual: Any, where: str = "") -> list[str]:
             for difference in find_differences(one, other, f"{where}[{number}]")
         ]
     if isinstance(expected, str) and isinstance(actual, str):
-        is_same = expected.strip().casefold() == actual.strip().casefold()
+        is_same = simplify(expected) == simplify(actual)
     else:
         # In Python, True equals 1. For us those are different answers.
         is_same = expected == actual and type(expected) is type(actual)
     return [] if is_same else [f"{where} is {actual!r}, but expected {expected!r}"]
+
+
+def simplify(text: str) -> str | Decimal:
+    """Make "45" and "45.00" the same, and also "Drain" and "drain"."""
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return text.strip().casefold()

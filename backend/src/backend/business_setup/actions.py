@@ -13,6 +13,7 @@ class AgentName(StrEnum):
     OPERATIONS_TOOL = "operations_tool"
     CALL_SUMMARY = "call_summary"
     DOCUMENT_READER = "document_reader"
+    PICTURE_READER = "picture_reader"
     FIELD_NOTES = "field_notes"
     ESTIMATE_DRAFTER = "estimate_drafter"
 

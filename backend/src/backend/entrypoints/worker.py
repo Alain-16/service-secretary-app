@@ -3,8 +3,17 @@
 import asyncio
 import logging
 import signal
+from functools import partial
 
-from backend.control.workflows.engine import run_workflow_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.assistant.harness.models import create_text_model
+from backend.assistant.harness.subagents import work_for_workflow
+from backend.assistant.subagents.document_reader import DOCUMENT_READER
+from backend.assistant.subagents.picture_reader import PICTURE_READER
+from backend.business_setup.events import DocumentUploaded
+from backend.control.workflows.document_reading import start_reading
+from backend.control.workflows.engine import AgentWorker, run_workflow_engine
 from backend.control.workflows.timers import SCHEDULES
 from backend.platform.database import create_database_engine, create_session_factory
 from backend.platform.events.delivery import Consumer, run_event_delivery
@@ -14,8 +23,25 @@ from backend.platform.settings import Settings
 logger = logging.getLogger(__name__)
 
 # Every consumer in the system is listed here, so you can see in one place who
-# reacts to what. The list is empty until the first module needs an event.
-CONSUMERS: list[Consumer] = []
+# reacts to what.
+CONSUMERS: list[Consumer] = [
+    Consumer("read-document", DocumentUploaded.event_type, start_reading),
+]
+
+# Every agent that works in the background.
+AGENTS = {agent.name: agent for agent in (PICTURE_READER, DOCUMENT_READER)}
+
+
+def create_agent_worker(
+    settings: Settings, session_factory: async_sessionmaker[AsyncSession]
+) -> AgentWorker | None:
+    if settings.openai_api_key is None:
+        logger.warning("No OPENAI_API_KEY, so no agent can work in the background")
+        return None
+    # partial fills in the first three details. The workflow gives the others.
+    return partial(
+        work_for_workflow, AGENTS, create_text_model(settings), session_factory
+    )
 
 
 async def run_worker() -> None:
@@ -32,7 +58,10 @@ async def run_worker() -> None:
         loop.add_signal_handler(stop_signal, stop.set)
 
     try:
-        async with run_workflow_engine(database_url, session_factory, SCHEDULES):
+        agent_worker = create_agent_worker(settings, session_factory)
+        async with run_workflow_engine(
+            database_url, session_factory, SCHEDULES, agent_worker
+        ):
             logger.info(
                 "Worker started with %d consumers and %d timers",
                 len(CONSUMERS),
