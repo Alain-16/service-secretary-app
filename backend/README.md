@@ -34,10 +34,12 @@ Run these before every commit. PostgreSQL must be running.
 | `src/backend/platform/events/` | Events: how modules tell each other what happened |
 | `src/backend/business_setup/` | The rulebook, the client's documents (read with OCR if they are scans), and what the owner lets the agents do |
 | `src/backend/control/` | The gateway: checks and records every action. `approvals/` lets a person decide about the ones that wait, `exceptions/` lists the problems that need a person, `runs/` records what every agent did and cost, and `workflows/` runs the timers |
-| `src/backend/assistant/` | The AI agents. `subagents/` has the agents that read documents, `harness/` is the code that every agent runs in, and with which agents ask each other for help. `evals/` has examples that every agent must pass |
+| `src/backend/channels/` | Conversations with customers, and the messages that the receptionist takes for the owner |
+| `src/backend/assistant/` | The AI agents. `agents/` has the receptionist, which answers customers. `subagents/` has the agents that read documents, `harness/` is the code that every agent runs in, and with which agents ask each other for help. `evals/` has examples that every agent must pass |
 | `migrations/`                    | Changes to the database structure, in order  |
 | `tests/` | Tests. `conftest.py` prepares the test database, and `sample_draft.json` is an example company |
 
-Code flows one way: `entrypoints` uses `control`, which uses `business_setup`,
-which uses `platform`, never the other way round. An area may import only the
+Code flows one way: `entrypoints` uses `channels`, which uses `assistant`, which
+uses `control`, which uses `business_setup`, which uses `platform`, never the
+other way round. An area may import only the
 `contract.py` of another area.

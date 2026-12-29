@@ -119,3 +119,4 @@ class AgentDefinition(Generic[Output]):
     # Turns a request into a message, if the request alone is not enough. For
     # example: it contains the ID of a document, and the agent needs the pages.
     prepare: Callable[[ToolContext, Any], Awaitable[Message]] | None = None
+    check: Callable[[Any], str | None] | None = None

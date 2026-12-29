@@ -12,6 +12,7 @@ from pydantic_ai import (
     BinaryContent,
     FallbackExceptionGroup,
     ModelAPIError,
+    ModelRetry,
     RunContext,
     RunTimedOut,
     Tool,
@@ -161,6 +162,15 @@ async def run_steps(
         output_type=definition.output_type,
         retries=SECOND_CHANCES,
     )
+    if definition.check is not None:
+
+        @agent.output_validator
+        def check_answer(answer: Output) -> Output:
+            problem = definition.check(answer)
+            if problem is not None:
+                raise ModelRetry(problem)
+            return answer
+
     async with agent.iter(
         adapt_message(message),
         deps=context,

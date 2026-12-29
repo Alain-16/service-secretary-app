@@ -8,9 +8,11 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
+from backend.assistant.harness.models import create_text_model
 from backend.business_setup.documents_router import router as documents_router
 from backend.business_setup.permissions_router import router as permissions_router
 from backend.business_setup.router import router as rulebook_router
+from backend.channels.router import router as channels_router
 from backend.control.approvals.router import router as approvals_router
 from backend.control.exceptions.router import router as exceptions_router
 from backend.control.history_router import router as history_router
@@ -39,6 +41,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.session_factory = create_session_factory(app.state.engine)
     app.state.settings = settings
     app.state.google = create_google_client(settings)
+    app.state.text_model = (
+        create_text_model(settings) if settings.openai_api_key else None
+    )
 
     yield
 
@@ -59,6 +64,7 @@ app.include_router(approvals_router)
 app.include_router(exceptions_router)
 app.include_router(off_switch_router)
 app.include_router(runs_router)
+app.include_router(channels_router)
 
 # Remembers, for 10 minutes, which Google login someone started.
 app.add_middleware(

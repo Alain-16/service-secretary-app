@@ -681,7 +681,19 @@ Normal tests use a pretend model, so they only check our own code. Whether an ag
 - **The real tools never run.** Every tool, also one that asks another agent, is replaced by a pretend one. Using a tool that the example does not mention is a problem.
 - An agent that passed gets a fingerprint in `passed.json`, which is in Git. It covers the instructions, common rules, tools, answer, limits, version and examples. If one changes, a free test fails until the examples passed again. That is how rule H5 is checked, before the code goes live.
 - Rule H5 is not checked on the client's server. So `TEXT_MODEL` and `BACKUP_MODEL` there MUST be models that passed.
-- An example is one message or one request. Conversations of several messages are added with the receptionist, because the harness cannot continue a conversation yet.
+- An example is one message or one request. The receptionist gets the whole conversation in one request, so its examples can contain several messages.
+
+### The receptionist over text
+
+The harness does not remember conversations. `channels` saves every message, and gives the receptionist one typed request for each turn: the published rules, the local time, the conversation (the last 40 messages) and the open message for the owner. The code is in `assistant/agents/receptionist/`, `assistant/contract.py` and `channels/`.
+
+- It has no tools yet. Its answer contains the reply and, if needed, a message for the owner. Both are saved together, so it never says that it passed something on that was not saved.
+- **Code checks the prices in every reply** (`prices.py`). An amount that is not in the published rules goes back to the model once. If the second reply is wrong too, the run fails and the customer never sees it. The check does not notice a real price for the wrong service, an amount in words, or one without a currency.
+- If the agent fails or is switched off, the customer gets a fixed apology and the owner gets an urgent message.
+- If a customer says that the owner agreed to a price or a discount, the receptionist does not confirm it. It gives the normal price, says that it will first check with the owner, and takes a message. (Decided on 28 December 2026.)
+- In danger it only says to go to a safe place and call the emergency services, and takes an urgent message. It gives no other safety advice. (Decided on 28 December 2026.)
+- Until step 5, only owners and administrators can use it, through the API, to try it.
+- Nobody is notified of a new message for the owner yet. `GET /owner-messages` lists them.
 
 ### One definition, two runners
 
@@ -953,12 +965,14 @@ For example, a client may later use a CRM for customers and jobs while appointme
 | I1 | Operations, control, assistant and channels MUST NOT name a provider or CRM. They use ports. |
 | I2 | Every external write MUST go through the gateway and end as `confirmed`, `failed` or `outcome_unknown`. |
 | I3 | Spreadsheets and Word files MUST NOT be the authority for appointments, customers or jobs. They are inputs and outputs. |
-| I4 | A booking MUST be reserved in PostgreSQL first, then written to the calendar, then confirmed. Calendars allow overlapping events, so they do not prevent double booking. |
+| I4 | Appointments are kept only in Google Calendar. We do not build an appointment system of our own. (Decided on 28 December 2026.) Calendars allow overlapping events, so our code MUST make one booking at a time and check that the time is still free just before it writes. |
 | I5 | External changes MUST be picked up by notifications **and** by a scheduled reconciliation, because notification channels expire and messages can be lost. |
 | I6 | If a provider lacks an operation, the adapter MUST say so in its capability list. The system then creates a draft or a task for a person; it never pretends the write worked. |
 | I7 | Credentials MUST be stored encrypted, on that client's server only, and never reach a model. |
 
 ### Booking write sequence (Proposed)
+
+> **Outdated since 28 December 2026.** Google Calendar is the only place for appointments, so nothing is held in PostgreSQL. This sequence, `scheduling` in section 4 and its records in section 11 will be rewritten when booking is planned.
 
 ```mermaid
 flowchart TD
@@ -1030,7 +1044,7 @@ One record has one owner. Other modules store its ID and read it through the own
 |---|---|
 | `platform` | User, Role, Permission, ServiceIdentity, SecurityAudit, DataRetentionPolicy, RecordingPolicy, Incident, HealthEvent, FeatureFlag, UsageMeter, BackupRecord, OutboxEvent |
 | `business_setup` | PolicyVersion, which holds the complete rulebook (Business, Location, BusinessHours, ServiceType, ServiceArea, PriceRule, approved answers); ServicePolicy, Resource, Skill, EscalationPolicy, KnowledgeDocument, RecordAuthority, ActionPermission (what the owner has granted) |
-| `channels` | Conversation, CallSession, Message, Transcript, Attachment, ContactChannel, TransferAttempt, DeliveryReceipt, CallOutcome, InteractionEvent |
+| `channels` | Conversation, CallSession, Message, OwnerMessage, Transcript, Attachment, ContactChannel, TransferAttempt, DeliveryReceipt, CallOutcome, InteractionEvent |
 | `control` | WorkflowDefinition, WorkflowInstance, WorkflowStep, ScheduledTask, ToolAction, ActionAttempt, AgentRun, AgentStop, IdempotencyKey, ApprovalRequest, ApprovalDecision, ExceptionCase, Priority, Assignment (of an exception), SLA, EscalationAttempt, Handoff, Resolution, AuditEntry |
 | `customers` | Customer, Contact, AuthorizedContact, Asset, Property, Vehicle, IdentityMatch, ConsentRecord, CustomerPreference |
 | `requests` | Inquiry, ServiceRequest, LeadSource, QualificationDecision |
@@ -1110,7 +1124,9 @@ Everything in this document is built in the initial phase. There is no MVP and n
 - **Integrations with clients' real CRMs**, until those clients are onboarded. `fake_crm` stands in for them.
 - **Launching automotive to clients**, until a real shop has validated the workflow, as the spec requires. The code is still built, in step 9.
 
-Each step depends only on the steps before it. The order inside this table is Proposed.
+The order inside this table is Proposed, with one change.
+
+**Step 7 (phone calls) is built next, before steps 5 and 6.** (Decided on 28 December 2026.) Until booking exists, the receptionist answers questions, takes messages and transfers calls on the phone, but does not book.
 
 | Step | What is built | Folders |
 |---|---|---|
@@ -1192,6 +1208,8 @@ The receptionist over text:
 | Urgent call rule in section 15 | Agreed |
 | The harness is a core part that every agent runs in, with one agent definition and two runners | Agreed on 25 December 2026. Rules H1 to H5 are Proposed |
 | The frontend is built after the backend | Agreed on 27 December 2026 |
+| Google Calendar is the appointment system; we do not build our own | Agreed on 28 December 2026 |
+| Phone calls (step 7) are built before booking (step 5) | Agreed on 28 December 2026 |
 | Staff clicks about customers, bookings and money go through the gateway | Agreed on 26 December 2026 |
 | The owner approves waiting actions, or an administrator the owner chose. Requests expire after 24 hours | Agreed on 26 December 2026 |
 | Record owners and terms in section 11 | Proposed |

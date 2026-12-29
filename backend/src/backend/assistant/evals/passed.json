@@ -12,5 +12,12 @@
       "gpt-6.1-terra",
       "gpt-6.2-sol"
     ]
+  },
+  "receptionist": {
+    "fingerprint": "fd0d6e39c706d852",
+    "models": [
+      "gpt-6.1-terra",
+      "gpt-6.2-sol"
+    ]
   }
 }
