@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 from backend.business_setup import models as business_setup_models  # noqa: F401
 from backend.channels import models as channels_models  # noqa: F401
 from backend.control import models as control_models  # noqa: F401
+from backend.operations.scheduling import models as scheduling_models  # noqa: F401
 from backend.platform.database import Base
 from backend.platform.events import models as event_models  # noqa: F401
 from backend.platform.identity import models as identity_models  # noqa: F401

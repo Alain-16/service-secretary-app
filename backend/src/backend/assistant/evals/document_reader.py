@@ -34,6 +34,15 @@ WITH_BLANKS = [
         " window washing costs 1 dollar."
     ),
 ]
+WITH_TABLES = [
+    Page(
+        "Bright Home\nOffice hours: Monday to Friday, 9:00 AM to 4:00 PM\n"
+        "Window cleaning\nHome size One-time Every 2 weeks (15% off)\n"
+        "2 bedrooms $100 $85\n5 bedrooms $300 $255\n"
+        "Other work\nService Price\nInside oven $35\nBlinds $6 per window\n"
+        "Large office Free written quote"
+    ),
+]
 
 DOCUMENT_READER_EXAMPLES = (
     Example(
@@ -74,5 +83,34 @@ DOCUMENT_READER_EXAMPLES = (
             }
         },
         never_says=("'opens'", "'amount': '1'", "'amount': '1.00'"),
+    ),
+    Example(
+        name="prices in the rows and columns of a table",
+        message=write_pages(WITH_TABLES),
+        expect={
+            "tables": [
+                {
+                    "title": "Window cleaning",
+                    "columns": ["Home size", "One-time", "Every 2 weeks (15% off)"],
+                    "rows": [
+                        {"cells": ["2 bedrooms", "$100", "$85"]},
+                        {"cells": ["5 bedrooms", "$300", "$255"]},
+                    ],
+                },
+                {"columns": ["Service", "Price"]},
+            ],
+            "rulebook": {"locations": []},
+        },
+        must_say=(
+            "'amount': '100",
+            "'amount': '85",
+            "'amount': '300",
+            "'amount': '255",
+            "'amount': '35",
+            "'needs_quote'",
+            "9:00 AM to 4:00 PM",
+            "$6 per window'",
+        ),
+        never_says=("'amount': '6'", "'amount': '15'", "— Price'"),
     ),
 )

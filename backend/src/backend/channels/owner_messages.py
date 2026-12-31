@@ -24,9 +24,25 @@ async def find_open_message(
     )
 
 
+def read_note(message: OwnerMessage | None) -> OwnerNote | None:
+    """Turn a row of the database into what an agent receives."""
+    if message is None:
+        return None
+    return OwnerNote(
+        name=message.name,
+        contact=message.contact,
+        text=message.text,
+        is_urgent=message.is_urgent,
+    )
+
+
 async def save_note(
-    session: AsyncSession, conversation_id: UUID, note: OwnerNote
+    session: AsyncSession,
+    conversation_id: UUID,
+    note: OwnerNote,
+    caller_number: str | None = None,
 ) -> None:
+    """Without a contact in the note, we use the number that the customer calls from."""
     message = await find_open_message(session, conversation_id)
     if message is None:
         message = OwnerMessage(conversation_id=conversation_id)
@@ -34,7 +50,7 @@ async def save_note(
     message.text = note.text
     message.is_urgent = note.is_urgent
     message.name = note.name or message.name
-    message.contact = note.contact or message.contact
+    message.contact = note.contact or message.contact or caller_number
 
 
 async def list_open_messages(session: AsyncSession) -> list[OwnerMessage]:

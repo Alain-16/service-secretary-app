@@ -94,7 +94,11 @@ async def test_a_timer_that_we_remove_from_the_code_stops(
     test_database: str, session_factory
 ) -> None:
     async with run_workflow_engine(test_database, session_factory, SCHEDULES):
-        assert await list_schedule_names() == {"check-for-problems", "delete-old-runs"}
+        assert await list_schedule_names() == {
+            "check-for-problems",
+            "delete-old-runs",
+            "review-quiet-chats",
+        }
     async with run_workflow_engine(test_database, session_factory, SCHEDULES[:1]):
         assert await list_schedule_names() == {"check-for-problems"}
 

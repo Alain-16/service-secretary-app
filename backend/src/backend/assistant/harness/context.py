@@ -1,4 +1,4 @@
-from backend.assistant.harness.definition import AgentDefinition
+from backend.assistant.harness.definition import AgentDefinition, SpokenAgent
 
 # Every agent gets these rules. They make mistakes less likely, but a model can
 # still ignore them. The gateway is what really stops a wrong action.
@@ -14,5 +14,5 @@ Rules that always apply:
 """
 
 
-def build_instructions(definition: AgentDefinition) -> str:
+def build_instructions(definition: AgentDefinition | SpokenAgent) -> str:
     return f"{COMMON_RULES}\nYour own task:\n{definition.instructions}"

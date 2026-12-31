@@ -53,5 +53,6 @@ class ActionDefinition:
 
 
 # Every action that the system can do is listed here. An action that is not in
-# this list cannot happen. It is empty until step 5, when booking arrives.
+# this list cannot happen. entrypoints/ adds them when a process starts. The voice
+# process adds transfer_call, and booking comes in step 5.
 REGISTERED_ACTIONS: dict[Action, ActionDefinition] = {}

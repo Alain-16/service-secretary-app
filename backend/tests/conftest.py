@@ -12,6 +12,7 @@ from pydantic_ai import models
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.entrypoints import api
 from backend.entrypoints.api import app
 from backend.platform.identity.models import Role
 from backend.platform.identity.password_links import create_password_link
@@ -68,15 +69,21 @@ def test_database() -> Iterator[str]:
 
 @pytest.fixture
 async def session_factory(
-    test_database: str, anyio_backend: str
+    test_database: str, anyio_backend: str, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     """Start the app with empty tables, and return its database sessions."""
+    # Also with the keys in your .env, a test may never use your calendars or send a text.
+    monkeypatch.setattr(api, "register_booking", lambda calendar: None)
+    monkeypatch.setattr(api, "register_texting", lambda settings: None)
     async with app.router.lifespan_context(app):
+        app.state.calendar = None
         async with app.state.session_factory() as session:
             assert (await session.scalar(text("SELECT current_database()"))) == (
                 TEST_DATABASE
             )
-            await session.execute(text("TRUNCATE users, outbox_events CASCADE"))
+            await session.execute(
+                text("TRUNCATE users, conversations, outbox_events CASCADE")
+            )
             await session.commit()
         yield app.state.session_factory
 

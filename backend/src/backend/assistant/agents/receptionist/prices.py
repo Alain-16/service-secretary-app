@@ -45,14 +45,31 @@ def list_known_amounts(rules: Rulebook) -> set[Decimal]:
     return amounts - {None}
 
 
+def find_wrong_amounts(rules: Rulebook, text: str) -> str:
+    """Return the amounts that are not in the rules, such as "100, 150.50"."""
+    found = find_amounts(text, rules.profile.currency)
+    return ", ".join(map(str, sorted(found - list_known_amounts(rules))))
+
+
 def check_prices(rules: Rulebook, reply: Reply) -> str | None:
     """Return what is wrong, in words for the model, or None if all is well."""
-    found = find_amounts(reply.reply, rules.profile.currency)
-    wrong = sorted(found - list_known_amounts(rules))
+    wrong = find_wrong_amounts(rules, reply.reply)
     if not wrong:
         return None
     return (
-        f"These amounts are not in the rules: {', '.join(map(str, wrong))}. Write the"
+        f"These amounts are not in the rules: {wrong}. Write the"
         " reply again, only with amounts from the rules. If the rules do not have the"
         " price, say so and take a message for the owner."
+    )
+
+
+def check_spoken_prices(rules: Rulebook, text: str) -> str | None:
+    """The same check for a call. The caller has already heard this text."""
+    wrong = find_wrong_amounts(rules, text)
+    if not wrong:
+        return None
+    return (
+        f"You just said an amount that is not in the rules: {wrong}. Correct this now,"
+        " in one short sentence, and do not say the wrong amount again. If the rules do"
+        " not have the price, say that you will ask the owner, and take a message."
     )

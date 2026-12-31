@@ -5,6 +5,7 @@ from dbos import DBOS, ScheduleInput
 
 from backend.control.exceptions.finding import find_new_problems
 from backend.control.workflows.engine import open_session
+from backend.control.workflows.texting import review_quiet_chats
 
 DAYS_TO_KEEP_RUNS = 30
 RUNS_PER_BATCH = 500
@@ -46,6 +47,12 @@ SCHEDULES: list[ScheduleInput] = [
         "schedule_name": "check-for-problems",
         "workflow_fn": check_for_problems,
         "schedule": "*/5 * * * *",
+        "context": None,
+    },
+    {
+        "schedule_name": "review-quiet-chats",
+        "workflow_fn": review_quiet_chats,
+        "schedule": "*/10 * * * *",
         "context": None,
     },
     {

@@ -5,6 +5,7 @@ can contain a customer's details.
 """
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -125,6 +126,18 @@ async def finish_run(
         else:
             await mark_failed(session, run, failure)
         await session.commit()
+
+
+async def find_costs(
+    session: AsyncSession, correlation_ids: Sequence[UUID]
+) -> dict[UUID, Decimal]:
+    """Return what the agents cost for each of these IDs."""
+    rows = await session.execute(
+        select(AgentRun.correlation_id, func.sum(AgentRun.dollars))
+        .where(AgentRun.correlation_id.in_(correlation_ids))
+        .group_by(AgentRun.correlation_id)
+    )
+    return {found_id: dollars for found_id, dollars in rows}
 
 
 async def close_interrupted(session: AsyncSession) -> None:

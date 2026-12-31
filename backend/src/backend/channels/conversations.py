@@ -11,10 +11,11 @@ from backend.assistant.contract import (
     Reply,
     Turn,
     ask_receptionist,
+    list_visits,
 )
 from backend.business_setup.contract import Rulebook, get_live_rules
 from backend.channels.models import Conversation, Message, Sender
-from backend.channels.owner_messages import find_open_message, save_note
+from backend.channels.owner_messages import find_open_message, read_note, save_note
 
 SessionFactory = async_sessionmaker[AsyncSession]
 
@@ -60,17 +61,36 @@ async def answer_customer(
     # model thinks, because then a few slow answers could block the whole app.
     async with session_factory() as session:
         message_id = await save_customer_message(session, conversation_id, text)
+    reply = await answer_message(session_factory, model, conversation_id, message_id)
+    return reply.text if reply else None
+
+
+async def answer_message(
+    session_factory: SessionFactory,
+    model: Any,
+    conversation_id: UUID,
+    message_id: int,
+    phone_number: str | None = None,
+    greeting: str = "",
+) -> Message | None:
+    """Answer a message that is saved already. The greeting comes before the reply."""
     async with session_factory() as session:
-        turn, rules_version = await prepare_turn(session, conversation_id)
+        turn, rules_version = await prepare_turn(session, conversation_id, phone_number)
 
     work_id = f"message-{message_id}"
-    reply = await ask_receptionist(session_factory, model, turn, work_id)
+    reply = await ask_receptionist(
+        session_factory, model, turn, work_id, conversation_id, phone_number
+    )
     if reply is None:
+        # Read it again: perhaps a visit was booked before the agent failed.
+        async with session_factory() as session:
+            turn, _version = await prepare_turn(session, conversation_id, phone_number)
         reply = apologize(turn)
+    reply.reply = greeting + reply.reply
 
     async with session_factory() as session:
         return await save_reply(
-            session, conversation_id, message_id, reply, rules_version
+            session, conversation_id, message_id, reply, rules_version, phone_number
         )
 
 
@@ -93,7 +113,7 @@ async def lock_conversation(session: AsyncSession, conversation_id: UUID) -> Non
 
 
 async def prepare_turn(
-    session: AsyncSession, conversation_id: UUID
+    session: AsyncSession, conversation_id: UUID, phone_number: str | None = None
 ) -> tuple[Turn, int | None]:
     """Collect what the receptionist needs, and the version number of the rules."""
     # Read the rules again for every message, so a new price is used at once.
@@ -104,16 +124,9 @@ async def prepare_turn(
     turn = Turn(
         rules=rules,
         local_time=write_local_time(rules),
-        message_for_owner=(
-            OwnerNote(
-                name=earlier.name,
-                contact=earlier.contact,
-                text=earlier.text,
-                is_urgent=earlier.is_urgent,
-            )
-            if earlier
-            else None
-        ),
+        message_for_owner=read_note(earlier),
+        has_phone_number=phone_number is not None,
+        visits=await list_visits(session, conversation_id, rules.profile.timezone),
         conversation=[
             ConversationMessage(sender=message.sender.value, text=message.text)
             for message in messages
@@ -144,6 +157,11 @@ def apologize(turn: Turn) -> Reply:
     earlier = turn.message_for_owner
     lines = [earlier.text] if earlier else []
     lines += ["The receptionist could not answer this:", *unanswered]
+    lines += [
+        f"In this conversation: visit for {visit.service_id} on {visit.start}"
+        f" ({visit.status}). The customer may not know about it."
+        for visit in turn.visits
+    ]
     note = OwnerNote(
         name=None,
         contact=None,
@@ -160,27 +178,31 @@ async def save_reply(
     message_id: int,
     reply: Reply,
     rules_version: int | None,
-) -> str | None:
+    phone_number: str | None = None,
+) -> Message | None:
     """Save the reply and the message for the owner in one commit: both or neither.
 
     So "I passed your message on" is always true.
     """
     await lock_conversation(session, conversation_id)
     newest = await session.scalar(
-        select(func.max(Message.id)).where(Message.conversation_id == conversation_id)
+        select(func.max(Message.id)).where(
+            Message.conversation_id == conversation_id,
+            # Our own confirmation of a visit can come in between.
+            Message.sender == Sender.CUSTOMER,
+        )
     )
     if newest != message_id:
         return None  # the customer wrote again, and that message gets the answer
 
-    session.add(
-        Message(
-            conversation_id=conversation_id,
-            sender=Sender.RECEPTIONIST,
-            text=reply.reply,
-            rules_version=rules_version,
-        )
+    message = Message(
+        conversation_id=conversation_id,
+        sender=Sender.RECEPTIONIST,
+        text=reply.reply,
+        rules_version=rules_version,
     )
+    session.add(message)
     if reply.message_for_owner is not None:
-        await save_note(session, conversation_id, reply.message_for_owner)
+        await save_note(session, conversation_id, reply.message_for_owner, phone_number)
     await session.commit()
-    return reply.reply
+    return message

@@ -19,12 +19,13 @@ dependencies = [
     "onnxruntime>=1.32.0",
     "pillow>=13.0.0",
     "psycopg[binary]>=3.3.11",
-    "pydantic-ai-slim[openai]>=2.84.0",
+    "pydantic-ai-slim[openai,openai-realtime]>=2.84.0",
     "pydantic-settings>=2.16.4",
     "pypdf>=7.4.2",
     "pypdfium2>=5.16.1",
     "rapidocr>=3.10.1",
     "sqlalchemy[asyncio]>=2.1.10",
+    "twilio>=9.14.1",
 ]
 [tool.fastapi]
 entrypoint = "backend.entrypoints.api:app"

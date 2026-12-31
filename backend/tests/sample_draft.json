@@ -1,7 +1,7 @@
 {
   "rulebook": {
     "profile": {
-      "name": "Example Plumbing",
+      "name": "elanet Plumbing",
       "timezone": "America/Vancouver",
       "phone": "250-555-0100",
       "currency": "CAD"
@@ -44,9 +44,7 @@
           "saturday": [],
           "sunday": null
         },
-        "closed_dates": [
-          "2027-01-01"
-        ]
+        "closed_dates": ["2027-01-01"]
       }
     ],
     "zones": [
@@ -64,10 +62,7 @@
         "id": "drain_cleaning",
         "name": "Drain cleaning",
         "offered": true,
-        "zone_ids": [
-          "kelowna",
-          "west_kelowna"
-        ],
+        "zone_ids": ["kelowna", "west_kelowna"],
         "price": {
           "type": "fixed",
           "amount": "180.00"
@@ -77,10 +72,7 @@
         "id": "general_repair",
         "name": "General plumbing repair",
         "offered": true,
-        "zone_ids": [
-          "kelowna",
-          "west_kelowna"
-        ],
+        "zone_ids": ["kelowna", "west_kelowna"],
         "price": {
           "type": "hourly",
           "amount": "125.00"
@@ -90,9 +82,7 @@
         "id": "water_heater",
         "name": "Water heater replacement",
         "offered": true,
-        "zone_ids": [
-          "kelowna"
-        ],
+        "zone_ids": ["kelowna"],
         "price": {
           "type": "needs_quote"
         }

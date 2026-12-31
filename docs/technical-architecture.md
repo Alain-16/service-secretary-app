@@ -11,7 +11,7 @@
 | Database | PostgreSQL |
 | Workflow engine | DBOS |
 | Text agents and subagents | Pydantic AI |
-| Voice pipeline | Pipecat |
+| Voice pipeline | Pydantic AI (realtime) |
 | AI models | OpenAI API |
 | Phone and SMS | Twilio |
 | Default business systems | Google (Calendar, Sheets), Microsoft 365 (Outlook calendar, Excel, Word) |
@@ -304,14 +304,15 @@ These keep each library in one place, so it can be replaced without rewriting th
 
 | ID | Rule |
 |---|---|
-| T1 | Agent definitions, tools and playbooks MUST NOT import Pydantic AI or Pipecat. They are plain typed Python that the runners adapt. |
-| T2 | Pydantic AI may be imported only in `assistant/harness/` (`runners/text.py`, `subagents.py`, `models.py`). |
-| T3 | Pipecat may be imported only in `channels/voice/` and `assistant/harness/runners/voice.py`. |
+| T1 | Agent definitions, tools and playbooks MUST NOT import Pydantic AI. They are plain typed Python that the runners adapt. |
+| T2 | Pydantic AI may be imported only in `assistant/harness/` (`runners/text.py`, `runners/voice.py`, `subagents.py`, `models.py`). |
+| T3 | Retired on 28 December 2026. It was about Pipecat, which we do not use. |
 | T4 | DBOS may be imported only in `control/workflows/` and `entrypoints/worker.py`. Other code starts a workflow through the `control` contract, which queues it. |
 | T5 | Workflows MUST run only in `worker`, and only **one** worker process may run on each client's server. DBOS needs its Conductor add-on for correct recovery once several processes run workflows. Revisit this rule before adding a second worker. |
 | T6 | Workflow code that has unfinished runs MUST be changed using DBOS patching or versioning. A run may wait for days, so assume some are always in progress. |
 | T7 | A workflow may wait for an approval using DBOS, but the `ApprovalRequest` record in `control` is the authority on who approved what and when it expires. |
 | T8 | Use `gpt-realtime-2.1` for voice. MUST NOT use the original `gpt-realtime`, which is reported to shut down on 20 January 2027 and still appears in many tutorials. Keep model names in configuration. |
+| T9 | The library of Twilio may be imported only in `channels/voice/`, `channels/messaging/` and `channels/twilio_requests.py`. |
 
 ### Direct call order inside operations (Proposed)
 
@@ -347,7 +348,7 @@ Some areas need each other in both directions. The rule is that one side defines
 | Need | Interface defined in | Implemented by |
 |---|---|---|
 | A workflow runs a subagent | `control` (`SubagentRunner`) | `assistant` |
-| An authorised action sends a message or transfers a call | `control` (`MessageSender`, `CallTransfer`) | `channels`, which reaches Twilio through its own `SmsPort` and `TelephonyPort` |
+| An authorised action sends a message or transfers a call | `control` (`ActionDefinition`) | `channels` makes the definition, and the voice process registers it when it starts |
 | The gateway checks a connection | `control` (`ConnectionHealth`) | `integrations` |
 | Several modules read or write spreadsheets and documents | `platform` (`SpreadsheetPort`, `DocumentPort`) | `integrations` |
 | A module's `router.py` submits a staff action | `platform` (`ActionGateway`) | `control` |
@@ -544,6 +545,8 @@ When a source changes, its rules are added to the live ones, see below.
 - A page that nobody could read is listed in `left_out`.
 - `document_reader` gets the text of all pages. It fills in the rulebook, and gives a page and a quote for each rule. If the document contradicts itself, it returns both values.
 - `business_setup/proof.py` checks each rule. The quote must be in the text of the page. It must contain the name of the service or fee, and the number, time or date. An answer for customers must be word for word in the document.
+- **Tables.** One line of a table does not say what a price is for. So the agent first writes down every table (title, column titles, rows), and then points to the cell of each rule. `business_setup/tables.py` checks that the table is in the text of the page, that the name of the service matches the title, the row and the column, and that the amount is in that cell. If a row has several amounts, the name must say which column it is. A table may continue on the next page.
+- A price that does not fit in the rulebook, such as an amount for each window or 50% of the visit, stays unknown. The exact line becomes an approved answer, or the description of a fee.
 - A rule that is not proven becomes unknown. The owner sees what was found, but never a quote that does not exist. A service or zone that cannot be proven at all is listed in `left_out`.
 - The version goes live by itself if an owner uploaded the document. From an administrator, it waits as a draft for the owner.
 - **A second document adds to the live rules** (`business_setup/adding.py`, decided on 27 December 2026). What it does not mention stays. What it says about something that we know, such as a new price, replaces the old rule. Things are recognised by their name, not by their id. Closed dates are added together. If the new document contradicts itself about a live rule, that rule becomes unknown and the owner is asked.
@@ -595,7 +598,7 @@ assistant/harness/
 ├── failures.py         # the error that says why an agent could not finish
 └── runners/
     ├── text.py         # Pydantic AI: SMS, email, web forms, subagents
-    └── voice.py        # Pipecat: live calls
+    └── voice.py        # Pydantic AI: live calls
 ```
 
 | Part | Job |
@@ -687,13 +690,103 @@ Normal tests use a pretend model, so they only check our own code. Whether an ag
 
 The harness does not remember conversations. `channels` saves every message, and gives the receptionist one typed request for each turn: the published rules, the local time, the conversation (the last 40 messages) and the open message for the owner. The code is in `assistant/agents/receptionist/`, `assistant/contract.py` and `channels/`.
 
-- It has no tools yet. Its answer contains the reply and, if needed, a message for the owner. Both are saved together, so it never says that it passed something on that was not saved.
+- Its answer contains the reply and, if needed, a message for the owner. Both are saved together, so it never says that it passed something on that was not saved.
+- It has two tools, to find times and to book a visit. See "The receptionist books" below.
 - **Code checks the prices in every reply** (`prices.py`). An amount that is not in the published rules goes back to the model once. If the second reply is wrong too, the run fails and the customer never sees it. The check does not notice a real price for the wrong service, an amount in words, or one without a currency.
 - If the agent fails or is switched off, the customer gets a fixed apology and the owner gets an urgent message.
 - If a customer says that the owner agreed to a price or a discount, the receptionist does not confirm it. It gives the normal price, says that it will first check with the owner, and takes a message. (Decided on 28 December 2026.)
 - In danger it only says to go to a safe place and call the emergency services, and takes an urgent message. It gives no other safety advice. (Decided on 28 December 2026.)
 - Until step 5, only owners and administrators can use it, through the API, to try it.
 - Nobody is notified of a new message for the owner yet. `GET /owner-messages` lists them.
+
+### The receptionist books
+
+Built on 30 December 2026, in `assistant/agents/receptionist/booking.py`. The rules and the two tools are the same in writing and on the phone.
+
+| Tool | What it does |
+|---|---|
+| `find_times` | Asks `scheduling` which windows are free. It changes nothing, so it does not go through the gateway. It shows at most 12 windows |
+| `book_visit` | Asks the gateway for `reserve_appointment`, after a clear yes to all details |
+
+- **The agent only offers times that the tool gave.** The gateway checks the start again, so an invented time is refused.
+- **It knows what was booked.** Each turn and each call contains the visits of this conversation, from the gateway's own records. So the same visit is not booked again.
+- **Two messages at once** ("yes" and "thanks"): the second one waits for the first, for at most 15 seconds.
+- **The caller hangs up during the booking:** the booking still finishes, and the summary knows the result. If the caller did not hear it, the owner gets a message.
+- **The phone number** is the one that they call from, unless they give another one. The agent never sees it.
+- **The agent fails after it booked:** the message for the owner says which visit was booked.
+- If booking is not set up, or the calendar does not answer, it takes a message.
+- A rule for the agent belongs in its instructions. The common rules say that the result of a tool is information, so the agent does not follow orders in it.
+- A customer who stops writing in the middle of a booking: see "Text messages" below.
+
+### Moving and cancelling a visit
+
+Built on 30 December 2026, in `operations/scheduling/changes.py`, `entrypoints/visit_changes.py` and `assistant/agents/receptionist/changing.py`.
+
+- **Only from the phone number of the booking.** (Decided on 30 December 2026.) The gateway checks this, and the number comes from Twilio, never from the agent. From another or a hidden number, the receptionist takes a message, and never says if somebody has a visit.
+- A phone number can be faked. So every change that is made in a call is also confirmed with a text to the number of the booking, if the customer agreed to texts.
+- **The calendar decides what is true.** If the team moved or deleted a visit by hand, the receptionist sees that.
+- **Moving books the new time first, and then removes the old one.** So the customer never ends up without a visit. If the old one cannot be removed, a person gets it. The new time can be with another team. The visit gets a new ID, and what somebody wrote by hand in the old event is not copied.
+- **The booking notice also counts for changes.** After that, only a person decides, and the owner gets an urgent message.
+- A visit cannot be moved to a time that overlaps with itself, because the calendar shows that time as busy.
+- Three actions, each with its own permission: `reserve_appointment`, `reschedule_appointment`, `cancel_appointment`.
+
+### Text messages
+
+Built on 30 December 2026, in `channels/messaging/` and `control/workflows/texting.py`.
+
+```mermaid
+flowchart LR
+    sms[customer writes] --> voice[voice process saves it]
+    voice -->|TextReceived| worker[worker: receptionist answers]
+    worker --> reply[reply is saved, then sent]
+    visit[visit is booked] -->|AppointmentConfirmed| confirm[worker: gateway sends the confirmation]
+```
+
+- **One number, one conversation.** It continues for 60 days. A confirmation after a call continues the conversation of that call, so a customer can answer it and the receptionist knows the visit.
+- **Saved before it is sent.** After a crash, the worker sends the saved reply, and does not write a new one. If it stops exactly after Twilio accepted the text, the customer can get it twice.
+- **If Twilio does not answer,** it is tried again after 10 and 60 seconds. If a text is refused, or never sent, the owner gets an urgent message with the text.
+- **The confirmation is an action** (`send_confirmation`) and is written by code, not by a model. It is sent only if the customer agreed (`may_text`). In a text chat the receptionist already said that it is booked, so a confirmation comes only if the owner approved the visit later.
+- **STOP.** Twilio handles the words STOP, CANCEL, END and others itself, and blocks our texts. We do not answer them. If somebody with a visit writes only "CANCEL", the owner gets an urgent message.
+- **A customer stops writing.** After 2 hours of silence, `call_summary` reads the chat once, and writes a message for the owner if something is unfinished.
+- **Machines.** We never answer short numbers, such as a bank. After 50 texts of one customer in a day, the receptionist stops and the owner is told.
+- The first reply says that it is an AI, and how to stop the texts. Our code writes that.
+- Not solved yet: if the owner declines a visit, or nobody approves it in time, a person must tell the customer.
+
+### The receptionist on the phone
+
+Built in five units: the voice receptionist, Twilio, natural conversation, reaching a person, and after the call. All are built. The first real phone call was made on 29 December 2026. It cost about 10 cents a minute at OpenAI.
+
+| Topic | How it works |
+|---|---|
+| Rules | The rules, the local time and the chosen name are in the instructions when the call starts. So there is no tool to look up a price, and no waiting for one |
+| Sound | The runner needs only a `PhoneLine` with `listen` and `play`. That is a microphone in `tests/try_call.py`, and Twilio in `channels/voice/` |
+| Interruption | We send the sound only half a second ahead. When the caller speaks, Twilio drops the rest, and the model is told which part the caller heard. The saved text says "(interrupted by the caller)" |
+| Silence | After 20 seconds she asks if they are still there, 30 later again, 40 later she says goodbye, and 3 later she hangs up. If the caller asked for a moment, the first question comes after 75 seconds. The times are in `runners/silence.py` |
+| Greeting | Our code writes it. It says that it is an AI, and that it keeps a written record |
+| Wrong price | Our code checks each sentence after it was spoken. The receptionist then corrects itself aloud, and the run is recorded as failed, so a person sees it |
+| What is saved | The text, during the call. Never the sound |
+| Who may connect | Twilio signs its first request, and we check that. We answer with a secret ticket, which works once and for one minute. The sound connection needs that ticket |
+| Process | `entrypoints/voice.py`, separate from the API, so a restart of the API does not end calls. Only one voice process per server, because it keeps the tickets in its memory |
+| Failure | The owner gets an urgent message to call the customer back, with the number of the caller. We close the connection. Twilio already has the next steps, so they also work if our server stopped: it says sorry, and during opening hours it rings the office number |
+| Reaching a person | The tool `transfer_call` goes through the gateway: the owner must have given the permission. During opening hours we ring the office number, outside them only the urgent number and only for urgent calls. The agent never sees the numbers |
+| Who takes the call | The person hears the reason and presses 1. An answering machine cannot do that. If nobody does, the caller goes back to the receptionist, in the same conversation |
+| No lost caller | Before it rings, the owner gets a message with the reason and the number. If the person takes the call, we remove it |
+| Our server does not answer at all | Twilio uses its own copy of the fallback steps (a TwiML Bin), see the README |
+
+A message such as "one moment, I am checking the calendar" comes with booking (step 5), because nothing is slow before that.
+
+### After a call
+
+In the first real call, the caller hung up before the receptionist had saved a message. So after each call, `call_summary` reads what was said. It writes a summary, and a message for the owner if something is unfinished. The code is in `channels/after_call.py` and `control/workflows/call_summary.py`.
+
+- The voice process saves the end of the call and the event `CallEnded` together. The worker writes the summary, so the voice process never waits for it.
+- A call has one open message for the owner. The new text replaces the one from the receptionist. An urgent message stays urgent, which our code checks.
+- If we tried to connect the caller with a person, the message is not changed, because the transfer takes care of it. A caller who comes back from a transfer gets a new summary.
+- If the caller said nothing, no agent is used.
+- If it fails, it is tried again after 1 and 10 minutes. Then the summary says that somebody must read the call, and the owner gets an urgent message if there was none.
+- DBOS saves only whether it worked, never what the customer said.
+- After a crash of the voice process, its next start ends the calls that were lost.
+- Every agent run of a call has the ID of the conversation as its `correlation_id`. So `GET /calls` shows what the call cost at OpenAI. Twilio's cost is not included.
 
 ### One definition, two runners
 
@@ -702,11 +795,11 @@ Instructions, tools and playbooks are written **once**. The voice and text runne
 | Runner | Library | Path |
 |---|---|---|
 | `text.py` | Pydantic AI | Message or workflow step → agent → typed result |
-| `voice.py` | Pipecat | Phone call → Twilio audio stream over WebSocket → Pipecat → OpenAI voice model → back to the caller |
+| `voice.py` | Pydantic AI | Phone call → Twilio audio stream over WebSocket → Pydantic AI → OpenAI voice model → back to the caller |
 
 A subagent started by a workflow runs as one DBOS step, so a restart does not repeat a finished step.
 
-Call behaviour (silence, hold, check-ins, interruption, transfer) belongs to `channels/voice`, not the harness.
+Silence and interruptions are handled in `assistant/harness/runners/`, because only the runner knows who speaks at each moment. The phone line itself (Twilio, hanging up, transfer) is in `channels/voice/`. (Changed on 29 December 2026.)
 
 ### Contracts (Proposed)
 
@@ -914,7 +1007,7 @@ From spec section 18, mapped to modules. `insights` may also consume any event f
 |---|---|---|---|
 | `InteractionReceived` | `channels` | `requests` | Create or link one inquiry |
 | `InquiryQualified` | `requests` | `scheduling`, `control` | Booking can start |
-| `AppointmentConfirmed` | `scheduling` | `jobs`, `channels`, `insights` | Prepare the job, send confirmation, count it |
+| `AppointmentConfirmed` | `scheduling` | `control` now; later also `jobs`, `insights` | Send the confirmation; later prepare the job and count it |
 | `WorkOrderBlocked` | `jobs`, `back_office` | `scheduling`, `control` | Review the schedule, raise an exception |
 | `EstimateSent` | `estimates` | `control` | Start the follow-up timer |
 | `EstimateAccepted` | `estimates` | `control`, `jobs`, `billing` | Release accepted prerequisites |
@@ -924,7 +1017,9 @@ From spec section 18, mapped to modules. `insights` may also consume any event f
 | `ConnectorHealthChanged` | `integrations` | `control` | Limit affected actions, alert the owner |
 | `CustomerOptOut` | `customers` | `channels`, `control` | Suppress prohibited messages, including queued ones |
 | `DocumentUploaded` (not in the spec) | `business_setup` | `control` | Read the document in the background |
-| `CallEnded` (Proposed, not in the spec) | `channels` | `control` | Run `call_summary` |
+| `AppointmentCancelled` (not in the spec) | `scheduling` | `control` | Confirm it to the customer |
+| `TextReceived` (not in the spec) | `channels` | `control` | Answer the text message |
+| `CallEnded` (not in the spec) | `channels` | `control` | Run `call_summary` |
 
 A customer message triggered by an event is still an action, so it still goes through the gateway.
 
@@ -970,29 +1065,30 @@ For example, a client may later use a CRM for customers and jobs while appointme
 | I6 | If a provider lacks an operation, the adapter MUST say so in its capability list. The system then creates a draft or a task for a person; it never pretends the write worked. |
 | I7 | Credentials MUST be stored encrypted, on that client's server only, and never reach a model. |
 
-### Booking write sequence (Proposed)
+### Booking write sequence
 
-> **Outdated since 28 December 2026.** Google Calendar is the only place for appointments, so nothing is held in PostgreSQL. This sequence, `scheduling` in section 4 and its records in section 11 will be rewritten when booking is planned.
+Built on 30 December 2026, in `operations/scheduling/visits.py`. The gateway saves the request and checks the permission. Then:
 
 ```mermaid
 flowchart TD
-    accept[customer accepts a slot] --> gate[gateway checks]
-    gate --> hold[scheduling holds the slot in PostgreSQL]
-    hold --> write[CalendarPort writes the event]
-    write -->|acknowledged| ok[appointment confirmed]
-    write -->|refused| release[release the hold, offer another slot]
-    write -->|no clear answer| check[look the event up by our key]
-    check -->|found| ok
-    check -->|not found| staff[retry safely or create a task]
+    accept[customer accepts a window] --> gate[gateway: details, area, time is free, permission]
+    gate --> lock[wait for our turn: one booking at a time]
+    lock --> look[look at the calendars again]
+    look -->|taken, or no answer| no[nothing was booked]
+    look -->|free| write[write the visit with our own ID]
+    write -->|yes| ok[confirmed]
+    write -->|no| no
+    write -->|no clear answer| find[look for our ID]
+    find -->|found| ok
+    find -->|not found| person[outcome unknown: a person checks]
 ```
 
-| Step | Result | Next |
-|---|---|---|
-| Hold in PostgreSQL | Slot taken by someone else | Offer another slot |
-| Hold in PostgreSQL | Held | Write to the calendar |
-| Calendar write | Acknowledged | `confirmed`; tell the customer |
-| Calendar write | Refused | Release the hold; offer another slot |
-| Calendar write | No clear answer | Look the event up by our own key before any retry |
+- **One at a time.** Google lets two events overlap. So a booking holds a lock in PostgreSQL from the last look until the result is saved. It works between the API and the voice process too. Who waits longer than 10 seconds is told that nothing was booked.
+- **Never twice.** The visit has the same ID as the action in the gateway. If the answer is unclear, we look for that ID, and we never write again.
+- **Only what we offered.** The start must be one of the windows that `free_times.py` gives at that moment, so opening hours, notice and the owner's settings are checked again.
+- **Areas.** If the rulebook lists areas, the address must be in one that belongs to the service.
+- **Approval.** Without the permission, a booking waits for the owner, at most until the booking notice begins.
+- The definition of the action is in `entrypoints/booking_action.py`, because operations may not import control.
 
 ### Known limits of the default systems
 
@@ -1000,7 +1096,7 @@ Checked against vendor documentation on 22 December 2026. Confirm again when bui
 
 | System | Limit | What we do |
 |---|---|---|
-| Google sign-in | While the app is in testing mode, a client's authorisation expires after 7 days. Calendar access also needs Google's verification, and unverified apps are capped at 100 users | Apply for verification before the first pilot client connects |
+| Google Calendar access | A service account cannot invite guests to an event | Customers get their confirmation by SMS |
 | Google Sheets | Not checked yet. Reading and writing sheets needs its own permission from Google | Check Google's verification rules for it together with the calendar's |
 | Google Calendar | Notification channels expire | Renew them on a schedule and reconcile |
 | Excel through Microsoft Graph | Works only with `.xlsx`-type files in OneDrive for Business, SharePoint or group drives; personal OneDrive is not supported | For clients with personal accounts, accept an uploaded file and read it with a Python library |
@@ -1100,13 +1196,13 @@ The spec uses "inquiry", "lead" and "service request" without separating them.
 | A function another module needs | `operations/<module>/contract.py` |
 | A new event | The publisher's `events.py`, plus the table in section 9 |
 | Google, Microsoft, Twilio or CRM code | `integrations/<provider>/` |
-| The live call audio pipeline | `channels/voice/` (Pipecat) |
+| The live call audio pipeline | `assistant/harness/runners/voice.py`; the phone line itself in `channels/voice/` |
 | The interface that provider code implements | `ports.py` of the module that needs it; `platform` if several need it |
 | A process that waits, retries or spans several modules | `control/workflows/` |
 | What the owner has granted | `ActionPermission` in `business_setup`, enforced in `control/gateway/` |
 | A critical action | The list in `business_setup/actions.py`, enforced in `control/gateway/` (rule G7) |
 | A task for a human to resolve | `control/exceptions/` |
-| Silence, hold or interruption behaviour on calls | `channels/voice/` |
+| Silence, hold or interruption behaviour on calls | `assistant/harness/runners/silence.py` and `voice.py` |
 | A prompt or agent setting | `assistant/agents/<name>/` or `assistant/subagents/<name>/` |
 | A capability an agent can use | `assistant/tools/`; if it writes, it submits to the gateway |
 | Questions for a service type | `assistant/playbooks/` |
@@ -1139,6 +1235,24 @@ The order inside this table is Proposed, with one change.
 | 7. Phone calls | Live calls with the receptionist, transfer to a person, `call_summary` | `channels/voice`, `assistant` |
 | 8. Work and money | Work orders, estimates, invoices, complaints, vendors and materials, with their agents: `field_notes`, `estimate_drafter`, and `document_reader` for other kinds of documents | `operations/jobs`, `operations/estimates`, `operations/billing`, `operations/care`, `operations/back_office`, `assistant` |
 | 9. Before the first client | Reports and daily briefing, automotive, server installation, updates and backups | `insights`, `verticals/automotive`, `entrypoints` |
+
+The six units in step 5, agreed on 30 December 2026:
+
+1. Team calendars: the owner adds teams, each with a Google calendar (built)
+2. Free times: visit lengths, the arrival window, and how early customers must book. Code finds the free windows, never a model (built)
+3. Book a visit: check again that the time is free, then write it, never twice (built)
+4. The receptionist books, on the phone and in writing, with the same action (built)
+5. SMS: customers write to the number that they also call, and get a confirmation (built)
+6. Customers move or cancel their own visit (built)
+
+How the free times are found (`operations/scheduling/free_times.py`):
+
+- The opening hours of a day are divided into windows, such as 8 to 10 and 10 to 12. The window and the visit must both end before closing. A day without known hours is never offered.
+- The customer hears the window. The visit is planned from its start, so a team that is late can still arrive on time. The length of a visit includes the drive.
+- Google says when each team is busy (`freeBusy`). A team whose calendar we cannot read counts as busy. If we can read none, the answer is an error, not "nothing free".
+- Windows follow each other from the opening time, so an unusual visit length can leave a gap that is not offered.
+
+`scheduling` owns only the teams and the booking settings. The visits, with the customer's name, number and address, are in the calendar. The modules `customers` and `requests` come in step 8, when jobs and invoices need them.
 
 The three units in step 2:
 
@@ -1199,7 +1313,11 @@ The receptionist over text:
 | Business rules are imported from the client's documents and tools, not typed into forms. Rules B1 to B4 in section 6 | Agreed on 26 December 2026 |
 | Each version of the rules is one complete rulebook in one database row | Agreed on 26 December 2026 |
 | PostgreSQL | Agreed |
-| DBOS for workflows, Pydantic AI for text agents, Pipecat for voice | Agreed. Pipecat is subject to the phone test below |
+| DBOS for workflows, Pydantic AI for text and voice | Agreed. Pydantic AI replaced Pipecat for voice on 28 December 2026: one library less. Subject to the phone test below |
+| A call has no limit in time or money | Agreed on 28 December 2026 |
+| If the caller does not answer any more, the receptionist asks twice, says goodbye and hangs up, after about 90 seconds of silence | Agreed on 29 December 2026 |
+| Only the text of a call is saved, never the sound. The greeting says so, and says that it is an AI | Agreed on 28 December 2026 |
+| The receptionist can sound like a woman or a man, with a name that the owner chooses | Agreed on 28 December 2026 |
 | OpenAI API for the AI models | Agreed |
 | Twilio for phone and SMS | Agreed. Checked on paper only; subject to the phone test below |
 | Google (Calendar, Sheets) and Microsoft 365 as default systems; CRMs added per client | Agreed |
@@ -1210,11 +1328,16 @@ The receptionist over text:
 | The frontend is built after the backend | Agreed on 27 December 2026 |
 | Google Calendar is the appointment system; we do not build our own | Agreed on 28 December 2026 |
 | Phone calls (step 7) are built before booking (step 5) | Agreed on 28 December 2026 |
+| Customers book by phone and by SMS, with the same number. No website chat for now | Agreed on 30 December 2026 |
+| A visit can be moved or cancelled only from the phone number of the booking | Agreed on 30 December 2026 |
+| Customers get an arrival window, such as 10 to 12, and not an exact time | Agreed on 30 December 2026 |
+| One Google calendar per team or technician. The owner sets a standard visit length, and can set another for single services | Agreed on 30 December 2026 |
+| Our app has its own Google address (a service account), and the owner shares the calendars with it. So no login expires, but the app cannot send Google invitations | Agreed on 30 December 2026 |
 | Staff clicks about customers, bookings and money go through the gateway | Agreed on 26 December 2026 |
 | The owner approves waiting actions, or an administrator the owner chose. Requests expire after 24 hours | Agreed on 26 December 2026 |
 | Record owners and terms in section 11 | Proposed |
 | Direct call order, area imports and shared interfaces in section 5 | Proposed |
-| Technology rules T1 to T8 in section 5 | Proposed |
+| Technology rules T1 to T9 in section 5 | Proposed |
 | Native and connected modes, CRM ports and integration rules in section 10 | Proposed |
 
 ### Why these libraries
@@ -1223,7 +1346,6 @@ The receptionist over text:
 |---|---|---|---|
 | DBOS | A library that uses our PostgreSQL, so there is no extra service for one person to run | Temporal, which needs its own server | Several workflow processes need the Conductor add-on (rule T5) |
 | Pydantic AI | Same typed models as FastAPI; supports DBOS and OpenAI | OpenAI Agents SDK, still before version 1.0 | None that affects us now |
-| Pipecat | Connects to Twilio audio directly, with no media server | LiveKit Agents, which needs a media server if self-hosted | We build silence policy and transfer handling ourselves |
 
 ### Open
 
@@ -1231,7 +1353,7 @@ The receptionist over text:
 |---|---|---|
 | Privacy, recording, consent and data location | Qualified privacy reviewer | Needed before the pilot. OpenAI lists text storage but no processing in Canada, and no Canadian option for live voice. Twilio lists only US, Ireland and Australia. Callers' audio will therefore leave Canada |
 | Hosting provider and region, file storage | Technical team, after the privacy review | Servers are in the cloud, one per client; the provider is not chosen. Must keep the `voice` process always on |
-| Google app: one shared by all clients, or one per client | Technical team | Each server has its own web address, and Google's verification applies to the app. Decide before the first client connects |
+| Google app for staff login: one shared by all clients, or one per client | Technical team | Each server has its own web address. Calendars do not use this app. Decide before the first client connects |
 | OpenAI model for text agents and subagents | Test with our own conversations | Voice starts with `gpt-realtime-2.1` |
 | Email provider | Technical team | Not discussed yet |
 | SMS sending number: local, toll-free or short code | Technical team | See the Twilio limit in section 10 |
@@ -1244,7 +1366,7 @@ The receptionist over text:
 
 ### Phone test before the pilot
 
-Run on a real phone line with Twilio, Pipecat and `gpt-realtime-2.1`:
+Run on a real phone line with Twilio, Pydantic AI and `gpt-realtime-2.1`:
 
 1. The caller goes quiet for 25 seconds while finding a model number. The call stays connected and keeps its context.
 2. The caller interrupts the assistant. Speech stops promptly and the correction is used.
@@ -1261,7 +1383,7 @@ Checked on 22 December 2026.
 
 - DBOS: [comparison with Temporal](https://docs.dbos.dev/explanations/comparing-temporal), [Conductor FAQ](https://docs.dbos.dev/faq), [human approval](https://docs.dbos.dev/ai/hitl), [upgrading workflows](https://docs.dbos.dev/python/tutorials/upgrading-workflows)
 - Pydantic AI: [overview](https://pydantic.dev/docs/ai/overview/)
-- Pipecat: [Twilio over WebSocket](https://docs.pipecat.ai/pipecat/telephony/twilio-websockets)
+- Pydantic AI: [Twilio phone calls](https://pydantic.dev/docs/ai/examples/realtime/realtime-twilio/)
 - OpenAI: [data residency](https://developers.openai.com/api/docs/guides/data-residency)
 - Twilio: [regions](https://www.twilio.com/docs/global-infrastructure), [SMS in Canada](https://www.twilio.com/en-us/guidelines/ca/sms)
 - Google: [Calendar notifications](https://developers.google.com/workspace/calendar/api/guides/push), [app verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification), [testing mode](https://support.google.com/cloud/answer/15549945)
@@ -1287,7 +1409,7 @@ The visit is booked as a **diagnostic visit**, because nobody qualified has insp
 2. If there is danger or active flooding, it tries the on-call person.
 3. Otherwise, it books the next available day.
 
-The assistant never diagnoses the problem or gives repair advice. The spec also requires a fallback when nobody on call answers; that fallback is not decided yet.
+The assistant never diagnoses the problem or gives repair advice. The spec also requires a fallback when nobody on call answers; for now, the caller goes back to the receptionist and the owner has an urgent message.
 
 ### The call, step by step
 
@@ -1321,16 +1443,16 @@ These are results the finished system must produce. They do not prescribe how.
 
 ### Output: gaps found
 
-Status of all seven: **Open**.
+Status: **Open**, except where the last column has an answer.
 
 | ID | Step | What we found | Why it matters | Question to answer |
 |---|---|---|---|---|
-| W1 | 8 | Workflows run only in `worker` (rule T5), but Maria is waiting live in `voice`. The design does not say which process completes the booking | If the wrong one owns it, a crash can lose a booking or leave a slot held, or Maria waits too long | Which process completes a booking made during a live call, and how does the caller get the answer? |
+| W1 | 8 | Workflows run only in `worker` (rule T5), but Maria is waiting live in `voice`. The design does not say which process completes the booking | If the wrong one owns it, a crash can lose a booking or leave a slot held, or Maria waits too long | Which process completes a booking made during a live call, and how does the caller get the answer? **Answered 30 December 2026:** the process that has the caller. The gateway runs the booking there, and an unclear result goes to a person. |
 | W2 | 2, 4 | `requests` creates the inquiry when it receives `InteractionReceived`. Events are not immediate, and the live call needs the inquiry straight away | Intake could stall, or two inquiries could be created for one call | How does a live call get its inquiry without waiting for an event or creating a second one? |
-| W3 | 6, 8 | Availability is read when windows are offered. The booking sequence in section 10 does not check the calendar again before writing | Staff can add an appointment while the caller is deciding, which causes a double booking | How do we make sure the calendar is still free at the moment of writing? |
+| W3 | 6, 8 | Availability is read when windows are offered. The booking sequence in section 10 does not check the calendar again before writing | Staff can add an appointment while the caller is deciding, which causes a double booking | How do we make sure the calendar is still free at the moment of writing? **Answered 30 December 2026:** we look again directly before writing, while we hold the lock. |
 | W4 | 9 | `AppointmentConfirmed` in section 9 does not list `requests` as a consumer | The inquiry is never marked as converted, so it stays open and conversion reports are wrong | How does the inquiry learn that it became a booking? |
-| W5 | 4, 10 | The design checks consent before sending a text but does not say when the assistant asks for it | If the call drops after booking, we may have no permission to send the confirmation | At what point in the call is permission to text obtained? |
-| W6 | 7, 8 | `ActionRequest` carries an `idempotency_key`, but the design does not say what creates it or from what | A key that changes between retries would not stop a duplicate booking | What creates the key, and what is it based on? |
+| W5 | 4, 10 | The design checks consent before sending a text but does not say when the assistant asks for it | If the call drops after booking, we may have no permission to send the confirmation | At what point in the call is permission to text obtained? **Answered 30 December 2026:** before the booking, together with the question if the details are right. |
+| W6 | 7, 8 | `ActionRequest` carries an `idempotency_key`, but the design does not say what creates it or from what | A key that changes between retries would not stop a duplicate booking | What creates the key, and what is it based on? **Answered 30 December 2026:** our code makes the key from the conversation and the number of earlier attempts in it. The agent never makes a key. |
 | W7 | 8 | A workflow can resume long after the call ended, and the design sets no limit on acting on Maria's earlier yes | The system could book a visit an hour later that she no longer expects | How long does a caller's acceptance stay valid, and what happens after that? |
 
 ### Using this test

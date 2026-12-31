@@ -39,10 +39,11 @@ ALLOWED = {
 LIBRARY_PLACES = {
     "pydantic_ai": (
         "assistant.harness.runners.text",
+        "assistant.harness.runners.voice",
         "assistant.harness.subagents",
         "assistant.harness.models",
     ),
-    "pipecat": ("channels.voice", "assistant.harness.runners.voice"),
+    "twilio": ("channels.voice", "channels.messaging", "channels.twilio_requests"),
     "dbos": ("control.workflows", "entrypoints.worker"),
 }
 

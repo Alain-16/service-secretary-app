@@ -1,6 +1,13 @@
 {
+  "call_summary": {
+    "fingerprint": "39a2b565e9953615",
+    "models": [
+      "gpt-6.1-terra",
+      "gpt-6.2-sol"
+    ]
+  },
   "document_reader": {
-    "fingerprint": "4d30e27bacfe4ee8",
+    "fingerprint": "0b8287d6f49a6a37",
     "models": [
       "gpt-6.1-terra",
       "gpt-6.2-sol"
@@ -14,7 +21,7 @@
     ]
   },
   "receptionist": {
-    "fingerprint": "fd0d6e39c706d852",
+    "fingerprint": "3ab846bfb97a0050",
     "models": [
       "gpt-6.1-terra",
       "gpt-6.2-sol"

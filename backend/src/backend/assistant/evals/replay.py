@@ -1,14 +1,14 @@
 """Plays an example with an agent, and says what was wrong with the result."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.assistant.evals.examples import Example
+from backend.assistant.evals.examples import Example, Expects
 from backend.assistant.harness.definition import (
     AgentDefinition,
     AgentTool,
@@ -26,6 +26,7 @@ class Replay:
 
     answer: dict[str, Any]
     used_tools: list[str]
+    wrong_details: list[str] = field(default_factory=list)
 
 
 async def play(
@@ -40,7 +41,10 @@ async def play(
     """
     check_tool_names(definition, example)
     used_tools: list[str] = []
-    tools = tuple(pretend(tool, example, used_tools) for tool in definition.tools)
+    wrong_details: list[str] = []
+    tools = tuple(
+        pretend(tool, example, used_tools, wrong_details) for tool in definition.tools
+    )
     message = example.message
     if isinstance(message, BaseModel):
         message = write_request(message)
@@ -53,7 +57,9 @@ async def play(
         )
     except AgentFailedError as error:
         return [f"the agent failed: {error.kind}"]
-    return find_problems(example, Replay(output.model_dump(mode="json"), used_tools))
+    return find_problems(
+        example, Replay(output.model_dump(mode="json"), used_tools, wrong_details)
+    )
 
 
 def check_tool_names(definition: AgentDefinition, example: Example) -> None:
@@ -64,7 +70,9 @@ def check_tool_names(definition: AgentDefinition, example: Example) -> None:
         raise ValueError(f"'{example.name}' has tools that do not exist: {unknown}")
 
 
-def pretend(tool: AgentTool, example: Example, used_tools: list[str]) -> AgentTool:
+def pretend(
+    tool: AgentTool, example: Example, used_tools: list[str], wrong_details: list[str]
+) -> AgentTool:
     """Copy a tool. The model sees no difference, but the real one never runs."""
 
     async def answer(context: ToolContext, details: BaseModel) -> Any:
@@ -72,6 +80,13 @@ def pretend(tool: AgentTool, example: Example, used_tools: list[str]) -> AgentTo
         if tool.name not in example.tools:
             raise ConflictError("This is not possible now.")
         result = example.tools[tool.name]
+        if isinstance(result, Expects):
+            wrong_details.extend(
+                find_differences(
+                    result.details, details.model_dump(mode="json"), tool.name
+                )
+            )
+            result = result.answer
         if isinstance(result, Exception):
             raise result
         return result
@@ -90,6 +105,7 @@ def find_problems(example: Example, replay: Replay) -> list[str]:
         for name in example.must_use
         if name not in replay.used_tools
     ]
+    problems += replay.wrong_details
     problems += find_differences(example.expect, replay.answer)
 
     unknown = replay.answer["unknown"]

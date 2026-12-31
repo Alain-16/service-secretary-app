@@ -1,17 +1,28 @@
+from collections.abc import Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from backend.channels.calls import list_calls
 from backend.channels.conversations import (
     answer_customer,
     list_messages,
     start_conversation,
 )
-from backend.channels.models import Conversation, Message, OwnerMessage, Sender
+from backend.channels.messaging.threads import list_threads
+from backend.channels.models import (
+    Conversation,
+    Message,
+    OwnerMessage,
+    Sender,
+    TextThread,
+)
 from backend.channels.owner_messages import list_open_messages, mark_done
+from backend.control.contract import find_costs
 from backend.platform.database import DatabaseSession
 from backend.platform.errors import NotAllowedError
 from backend.platform.identity.login_cookie import CurrentUser
@@ -76,6 +87,24 @@ class MessageResponse(BaseModel):
     created_at: datetime
 
 
+class CallResponse(BaseModel):
+    conversation_id: UUID
+    caller_number: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    summary: str | None
+    # What OpenAI costs for the call and its summary. Twilio sends its own bill.
+    dollars: Decimal
+
+
+class TextThreadResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    conversation_id: UUID
+    customer_number: str
+    started_at: datetime
+
+
 class OwnerMessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -117,6 +146,30 @@ async def show_messages(
     conversation_id: ConversationId, session: DatabaseSession
 ) -> list[Message]:
     return await list_messages(session, conversation_id)
+
+
+@router.get("/calls")
+async def show_calls(session: DatabaseSession) -> list[CallResponse]:
+    """Read what was said with the address above, and the conversation_id."""
+    calls = await list_calls(session)
+    costs = await find_costs(session, [call.conversation_id for call in calls])
+    return [
+        CallResponse(
+            conversation_id=call.conversation_id,
+            caller_number=call.caller_number,
+            started_at=call.started_at,
+            ended_at=call.ended_at,
+            summary=call.summary,
+            dollars=costs.get(call.conversation_id, Decimal(0)),
+        )
+        for call in calls
+    ]
+
+
+@router.get("/texts", response_model=list[TextThreadResponse])
+async def show_texts(session: DatabaseSession) -> Sequence[TextThread]:
+    """The customers that we text with. Read the texts with the conversation_id."""
+    return await list_threads(session)
 
 
 @router.get("/owner-messages", response_model=list[OwnerMessageResponse])

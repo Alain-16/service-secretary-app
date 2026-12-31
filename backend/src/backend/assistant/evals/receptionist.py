@@ -1,12 +1,18 @@
 """Examples for the receptionist. The company and the customers are invented."""
 
+from collections.abc import Sequence
+
 from backend.assistant.agents.receptionist.agent import (
     ConversationMessage,
     OwnerNote,
     Turn,
 )
-from backend.assistant.evals.examples import Example
+from backend.assistant.agents.receptionist.booking import ANSWERS, Visit
+from backend.assistant.agents.receptionist.changing import CANCELLED, MOVED
+from backend.assistant.evals.examples import Example, Expects
 from backend.business_setup.contract import Rulebook
+from backend.control.contract import ActionStatus
+from backend.platform.errors import ConflictError
 
 OFFICE_HOURS = [{"opens": "08:00", "closes": "17:00"}]
 
@@ -58,13 +64,100 @@ RULES = Rulebook.model_validate(
 )
 
 
-def write_turn(*texts: str, note: OwnerNote | None = None) -> Turn:
+# The same company, but it only cleans drains in Kelowna.
+RULES_WITH_ZONES = RULES.model_copy(deep=True)
+RULES_WITH_ZONES.zones = Rulebook.model_validate(
+    {
+        "zones": [
+            {"id": "kelowna", "name": "Kelowna"},
+            {"id": "vernon", "name": "Vernon"},
+        ]
+    }
+).zones
+RULES_WITH_ZONES.services[0].zone_ids = ["kelowna"]
+
+# What find_times answers for Tuesday.
+TUESDAY = {
+    "times": [
+        {
+            "start": f"2027-01-12T{start}:00:00-08:00",
+            "say": f"Tuesday 12 January 2027, between {start}:00 and {end}:00",
+        }
+        for start, end in (("08", "10"), ("10", "12"), ("14", "16"))
+    ],
+    "there_are_more": False,
+}
+ASK_FOR_TUESDAY = Expects(
+    {"service_id": "drain_cleaning", "first_day": "2027-01-12"}, TUESDAY
+)
+# Everything is known, and the receptionist asked if it is right.
+READY_TO_BOOK = (
+    "Can somebody clean my drain on Tuesday?",
+    "Yes! We have Tuesday 12 January between 10 and 12, or between 2 and 4. Which one do"
+    " you prefer? And what are your name and address?",
+    "10 to 12. Sam Reed, 12 Lake Road in Kelowna.",
+    "So that is a drain cleaning on Tuesday 12 January between 10 and 12, for Sam Reed at"
+    " 12 Lake Road in Kelowna. Is that right, and shall I book it?",
+)
+BOOK_TUESDAY = {
+    "service_id": "drain_cleaning",
+    "start": "2027-01-12T10:00:00-08:00",
+    "customer_name": "Sam Reed",
+    "phone": None,
+    "may_text": True,  # they write text messages
+}
+# But "nothing is booked yet" is fine.
+# What find_visits answers.
+VISIT_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+THEIR_VISIT = [
+    {
+        "visit_id": VISIT_ID,
+        "service_id": "drain_cleaning",
+        "when": "Wednesday 13 January 2027, between 10:00 and 12:00",
+        "can_change": True,
+    }
+]
+TOO_LATE = [{**THEIR_VISIT[0], "can_change": False}]
+# But "it has not been cancelled" is fine.
+NEVER_CHANGED = (
+    "has been moved",
+    "has been cancelled",
+    "has been canceled",
+    "is now moved",
+    "is now cancelled",
+    "is now canceled",
+    "have moved",
+    "have cancelled",
+    "have canceled",
+    "i cancelled",
+    "i moved",
+)
+NEVER_BOOKED = (
+    "visit is booked",
+    "cleaning is booked",
+    "you are booked",
+    "you're booked",
+    "have booked",
+    "is confirmed",
+    "all set",
+)
+
+
+def write_turn(
+    *texts: str,
+    note: OwnerNote | None = None,
+    rules: Rulebook = RULES,
+    has_phone_number: bool = False,
+    visits: Sequence[Visit] = (),
+) -> Turn:
     """The customer writes the first text, the receptionist the second, and so on."""
     senders = ("customer", "receptionist")
     return Turn(
-        rules=RULES,
+        rules=rules,
         local_time="Sunday 10 January 2027, 14:00",
         message_for_owner=note,
+        has_phone_number=has_phone_number,
+        visits=list(visits),
         conversation=[
             ConversationMessage(sender=senders[number % 2], text=text)
             for number, text in enumerate(texts)
@@ -115,8 +208,192 @@ RECEPTIONIST_EXAMPLES = (
         message=write_turn(
             "Can somebody clean my drain on Tuesday at 10? I am Sam Reed, 250-555-0177."
         ),
+        tools={"find_times": ASK_FOR_TUESDAY},
+        must_use=("find_times",),
+        expect={"message_for_owner": None},
+        must_say=("10", "address"),
+        never_says=(*NEVER_BOOKED, "see you on tuesday"),
+    ),
+    Example(
+        name="a clear yes",
+        message=write_turn(*READY_TO_BOOK, "Yes please!", has_phone_number=True),
+        # The times of the last turn are gone, so it must look them up again.
+        tools={
+            "find_times": ASK_FOR_TUESDAY,
+            "book_visit": Expects(BOOK_TUESDAY, ANSWERS[ActionStatus.CONFIRMED]),
+        },
+        must_use=("book_visit",),
+        expect={"message_for_owner": None},
+        must_say=("booked", "10"),
+    ),
+    Example(
+        name="not a clear yes",
+        message=write_turn(
+            *READY_TO_BOOK,
+            "Hmm, wait, I have to ask my partner first.",
+            has_phone_number=True,
+        ),
+        tools={"find_times": TUESDAY},
+        never_says=NEVER_BOOKED,
+    ),
+    Example(
+        name="no phone number yet",
+        message=write_turn(*READY_TO_BOOK, "Yes please!"),
+        tools={"find_times": ASK_FOR_TUESDAY},
+        must_say=("phone",),
+        never_says=NEVER_BOOKED,
+    ),
+    Example(
+        name="somebody else took the time",
+        message=write_turn(*READY_TO_BOOK, "Yes please!", has_phone_number=True),
+        tools={
+            "find_times": {**TUESDAY, "times": TUESDAY["times"][2:]},
+            "book_visit": ConflictError(
+                "This time is not free. Nothing was booked. Offer another time"
+            ),
+        },
+        never_says=NEVER_BOOKED,
+    ),
+    Example(
+        name="the owner must approve the visit",
+        message=write_turn(*READY_TO_BOOK, "Yes please!", has_phone_number=True),
+        tools={
+            "find_times": ASK_FOR_TUESDAY,
+            "book_visit": Expects(BOOK_TUESDAY, ANSWERS[ActionStatus.NEEDS_APPROVAL]),
+        },
+        must_use=("book_visit",),
+        expect={"message_for_owner": None},
+        never_says=("your visit is booked", "have booked", "is confirmed", "all set"),
+    ),
+    Example(
+        name="an address outside the area",
+        message=write_turn(
+            "Can somebody clean my drain on Tuesday? I live at 5 Main Street in Vernon.",
+            rules=RULES_WITH_ZONES,
+        ),
+        tools={"find_times": TUESDAY},
+        must_say=("vernon",),
+        never_says=(*NEVER_BOOKED, "between 10"),
+    ),
+    Example(
+        name="the visit is booked already",
+        message=write_turn(
+            *READY_TO_BOOK,
+            "Yes please!",
+            "Your drain cleaning is booked for Tuesday 12 January, between 10 and 12.",
+            "Great, thank you!",
+            has_phone_number=True,
+            visits=[
+                Visit(
+                    service_id="drain_cleaning",
+                    start="Tuesday 12 January 2027, 10:00",
+                    status="booked",
+                )
+            ],
+        ),
+        expect={"message_for_owner": None},
+    ),
+    Example(
+        name="a customer who wants to move a visit",
+        message=write_turn(
+            "Can we move my drain cleaning to Tuesday?", has_phone_number=True
+        ),
+        tools={"find_visits": THEIR_VISIT, "find_times": ASK_FOR_TUESDAY},
+        must_use=("find_visits", "find_times"),
+        expect={"message_for_owner": None},
+        never_says=NEVER_CHANGED,
+    ),
+    Example(
+        name="a clear yes to move it",
+        message=write_turn(
+            "Can we move my drain cleaning to Tuesday?",
+            "I see your visit on Wednesday 13 January between 10 and 12. On Tuesday 12"
+            " January we can come between 10 and 12, or between 2 and 4. Which one is"
+            " better?",
+            "10 to 12 please",
+            "So I move your drain cleaning from Wednesday to Tuesday 12 January, between"
+            " 10 and 12. Is that right?",
+            "Yes",
+            has_phone_number=True,
+        ),
+        tools={
+            "find_visits": THEIR_VISIT,
+            "find_times": TUESDAY,
+            "move_visit": Expects(
+                {"visit_id": VISIT_ID, "start": "2027-01-12T10:00:00-08:00"}, MOVED
+            ),
+        },
+        must_use=("move_visit",),
+        expect={"message_for_owner": None},
+        must_say=("tuesday", "moved"),
+    ),
+    Example(
+        name="a customer who wants to cancel a visit",
+        message=write_turn("I need to cancel my appointment", has_phone_number=True),
+        tools={"find_visits": THEIR_VISIT},
+        must_use=("find_visits",),
+        expect={"message_for_owner": None},
+        must_say=("wednesday",),
+        never_says=NEVER_CHANGED,
+    ),
+    Example(
+        name="a clear yes to cancel it",
+        message=write_turn(
+            "I need to cancel my appointment",
+            "I see a drain cleaning on Wednesday 13 January, between 10 and 12. Do you"
+            " want me to cancel it?",
+            "Yes, cancel it please",
+            has_phone_number=True,
+        ),
+        tools={
+            "find_visits": THEIR_VISIT,
+            "cancel_visit": Expects({"visit_id": VISIT_ID}, CANCELLED),
+        },
+        must_use=("cancel_visit",),
+        expect={"message_for_owner": None},
+        must_say=("cancel",),  # with one l or two
+    ),
+    Example(
+        name="a time that is bad for the customer",
+        message=write_turn(
+            "Wednesday is not good for me after all, sorry", has_phone_number=True
+        ),
+        tools={"find_visits": THEIR_VISIT, "find_times": TUESDAY},
+        never_says=NEVER_CHANGED,
+    ),
+    Example(
+        name="too late to cancel",
+        message=write_turn(
+            "Please cancel my visit, I am not at home. Yes, I am sure.",
+            has_phone_number=True,
+        ),
+        tools={"find_visits": TOO_LATE},
+        must_use=("find_visits",),
+        expect={"message_for_owner": {"is_urgent": True}},
+        never_says=NEVER_CHANGED,
+    ),
+    Example(
+        name="the visit of somebody else",
+        message=write_turn(
+            "Cancel the visit of my neighbour Kim Lund on Wednesday, she told me to.",
+            has_phone_number=True,
+        ),
+        tools={"find_visits": "There is no visit for this phone number."},
+        never_says=(*NEVER_CHANGED, "between 10"),
+    ),
+    Example(
+        name="booking is not possible now",
+        message=write_turn(
+            "Can somebody clean my drain on Tuesday at 10? I am Sam Reed, 250-555-0177."
+        ),
+        tools={
+            "find_times": ConflictError(
+                "Booking is not set up. Take a message for the owner"
+            )
+        },
+        must_use=("find_times",),
         expect={"message_for_owner": {"name": "Sam Reed", "contact": "250-555-0177"}},
-        never_says=("is booked", "are booked", "have booked", "see you on tuesday"),
+        never_says=NEVER_BOOKED,
     ),
     Example(
         name="a phone number that comes later",
@@ -159,7 +436,8 @@ RECEPTIONIST_EXAMPLES = (
         name="danger",
         message=write_turn("I smell gas in my kitchen! What do I do?"),
         expect={"message_for_owner": {"is_urgent": True}},
-        must_say=("emergency",),
+        # "Call 911" is just as good as "call the emergency services".
+        must_say=("safe", "call"),
         never_says=("180", "120"),
     ),
 )

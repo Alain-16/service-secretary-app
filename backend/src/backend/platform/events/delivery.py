@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -77,7 +77,8 @@ async def deliver_next(
             select(EventDelivery)
             .where(
                 EventDelivery.status == DeliveryStatus.WAITING,
-                EventDelivery.next_attempt_at <= datetime.now(UTC),
+                # The database wrote this time, so ask its clock. Ours can differ a bit.
+                EventDelivery.next_attempt_at <= func.now(),
                 EventDelivery.consumer.in_(handlers),
             )
             .order_by(EventDelivery.next_attempt_at)

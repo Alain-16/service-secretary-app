@@ -15,6 +15,13 @@ from backend.business_setup.sources import (
     RuleAddress,
     list_known_rules,
 )
+from backend.business_setup.tables import (
+    Cell,
+    CheckedTables,
+    FoundTable,
+    TableSource,
+    cell_proves,
+)
 
 # --- What an agent must return ------------------------------------------------
 
@@ -40,8 +47,15 @@ class FoundConflict(RulebookPart):
 class FoundRules(RulebookPart):
     """The rules in one document, with the place where each one was found."""
 
+    # First of all, so the agent studies the tables before it fills in the rules.
+    tables: list[FoundTable] = Field(
+        default=[], description="Every table with prices, fees or opening hours"
+    )
     rulebook: Rulebook
-    sources: list[FoundSource]
+    sources: list[FoundSource] = Field(description="Rules from normal text")
+    table_sources: list[TableSource] = Field(
+        default=[], description="Rules from the tables above"
+    )
     conflicts: list[FoundConflict] = Field(
         description="Rules about which the document contradicts itself"
     )
@@ -92,6 +106,7 @@ def keep_proven(found: FoundRules, pages: list[Page], document: str) -> ProvenRu
         for conflict in found.conflicts
         for option in conflict.options
     ]
+    tables = CheckedTables(found.tables, [page.text or "" for page in pages])
     for where in list_known_rules(result.rulebook):
         if not is_known(result.rulebook, where):
             continue  # it was a part of something that we left out
@@ -108,13 +123,26 @@ def keep_proven(found: FoundRules, pages: list[Page], document: str) -> ProvenRu
             ),
             None,
         )
+        cells = [
+            cell
+            for source in found.table_sources
+            if is_inside(where, source.where)
+            and (cell := tables.find_cell(source)) is not None
+        ]
+        good_cell = next((c for c in cells if cell_proves(c, where, value, name)), None)
         if proof is not None:
             place = describe_place(proof, pages, document)
+            result.notes.append(ImportedNote(where=where, **place))
+        elif good_cell is not None:
+            place = describe_place(good_cell, pages, document)
             result.notes.append(ImportedNote(where=where, **place))
         else:
             options = [
                 FoundOption(value=value, page=source.page, quote=source.quote)
                 for source in about_this
+            ] + [
+                FoundOption(value=value, page=cell.page, quote=" ".join(cell.cells))
+                for cell in cells
             ]
             ask_owner(result, where, options, pages, document)
 
@@ -202,7 +230,9 @@ def find_item_name(rules: dict[str, Any], where: str) -> str | None:
     return name_items(rules[part])[item_id]["name"]
 
 
-def describe_place(quote: Quote, pages: list[Page], document: str) -> dict[str, str]:
+def describe_place(
+    quote: Quote | Cell, pages: list[Page], document: str
+) -> dict[str, str]:
     # The owner can look at the rules from pictures with extra care.
     is_picture = pages[quote.page - 1].is_picture
     return {

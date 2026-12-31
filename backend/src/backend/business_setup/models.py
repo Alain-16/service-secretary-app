@@ -109,6 +109,37 @@ class ActionPermission(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class CharacterChoice(Base):
+    """How the receptionist sounds on the phone. The newest row is used.
+
+    Every change is a new row, so we can see who chose what, and when.
+    """
+
+    __tablename__ = "character_choices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    voice: Mapped[str]  # "woman" or "man", see characters.py
+    name: Mapped[str]
+    chosen_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    chosen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class TransferChoice(Base):
+    """Who can take over a phone call. The newest row is used."""
+
+    __tablename__ = "transfer_choices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    office_number: Mapped[str | None]
+    urgent_number: Mapped[str | None]
+    chosen_by: Mapped[UUID] = mapped_column(ForeignKey("users.id"))
+    chosen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class DocumentStatus(StrEnum):
     WAITING = "waiting"  # the worker did not read it yet
     READ = "read"  # we have the text, and the agents are looking for the rules
